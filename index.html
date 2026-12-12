@@ -32,8 +32,9 @@ nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(430px,
 nav button{border:0;background:none;color:#929aa7;font-size:10px;padding:5px 0}nav b{display:block;font-size:20px;font-weight:500;margin-bottom:3px}nav button.active{color:var(--accent);font-weight:700}
 .panel{display:none;background:#fff;border:1px solid var(--line);border-radius:20px;padding:17px;margin-top:14px}.panel.show{display:block}
 input,textarea,select{width:100%;border:1px solid var(--line);border-radius:12px;padding:12px;font:inherit;font-size:14px;background:#fff;color:var(--ink);margin:6px 0 12px}
-textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;border-radius:12px;padding:12px 16px;font-weight:700;cursor:pointer}.primary{background:var(--accent);color:#fff}.secondary{background:var(--accent-soft);color:var(--accent)}.danger{background:#fff0f0;color:#bd3434}
+textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;border-radius:12px;padding:12px 16px;font-weight:700;cursor:pointer}.primary{background:var(--accent);color:#fff}.secondary{background:#eef1ff;color:var(--accent)}.danger{background:#fff0f0;color:#bd3434}
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}.small{font-size:11px;color:var(--muted);line-height:1.6}.empty{font-size:12px;color:var(--muted);padding:18px;text-align:center}
+.transcript-box{white-space:pre-wrap;line-height:1.75;background:#f7f8fb;border-radius:12px;padding:13px;margin:10px 0;font-size:14px}
 .toast{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);background:#202733;color:white;padding:11px 16px;border-radius:12px;font-size:12px;opacity:0;pointer-events:none;transition:.2s;max-width:90%;text-align:center;z-index:10}.toast.show{opacity:1}
 @media(min-width:600px){body{padding:24px 0}.app{border-radius:28px;box-shadow:0 12px 50px #1e283c14;overflow:hidden}}
 </style>
@@ -56,37 +57,74 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 <section class="panel" id="notePanel"><div class="section-label">新しいメモ</div><label class="small">タイトル</label><input id="noteTitle" placeholder="例：今日のアイデア"><label class="small">カテゴリー</label><select id="noteCategory"><option>日常</option><option>バイク</option><option>音楽</option><option>仕事</option><option>買い物</option><option>その他</option></select><label class="small">内容</label><textarea id="noteBody" placeholder="覚えておきたいことを書いてください"></textarea><div class="row"><button class="primary" id="saveNote">保存する</button><button class="secondary" id="cancelNote">キャンセル</button></div></section>
 <section class="panel" id="searchPanel"><div class="section-label">記憶を探す</div><input id="searchInput" placeholder="タイトル・内容・カテゴリーで検索"><div id="searchResults" class="entries"><div class="empty">キーワードを入力してください。</div></div></section>
 <section class="panel" id="listPanel"><div class="section-label">すべての記録</div><div id="allList" class="entries"></div></section>
-<section class="panel" id="settingsPanel"><div class="section-label">データ管理</div><p class="small">記録はこのブラウザの端末内データベースに保存します。Safariの履歴・Webサイトデータを消去すると失われる場合があります。定期的にエクスポートしてください。</p><div class="row"><button class="secondary" id="exportBtn">データを書き出す</button><button class="danger" id="deleteAllBtn">全記録を削除</button></div><p class="small">この試作版の記録は、ChatGPTや外部サーバーには送信しません。</p></section>
+<section class="panel" id="settingsPanel">
+<div class="section-label">文字起こし接続設定</div>
+<p class="small">Cloudflare WorkerのURLとアクセス用トークンを入力します。トークンはこのブラウザ内に保存し、GitHub上のHTMLには書き込みません。</p>
+<label class="small">Worker URL</label><input id="workerUrl" type="url" placeholder="https://xxxxx.workers.dev">
+<label class="small">アクセス用トークン</label><input id="appToken" type="password" autocomplete="off" placeholder="Cloudflareに登録したAPP_ACCESS_TOKEN">
+<div class="row"><button class="primary" id="saveAiSettings">接続設定を保存</button><button class="secondary" id="clearAiSettings">設定を消去</button></div>
+<hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+<div class="section-label">データ管理</div><p class="small">記録はこのブラウザの端末内データベースに保存します。Safariの履歴・Webサイトデータを消去すると失われる場合があります。定期的にエクスポートしてください。</p><div class="row"><button class="secondary" id="exportBtn">データを書き出す</button><button class="danger" id="deleteAllBtn">全記録を削除</button></div>
+<p class="small">音声の文字起こしを実行すると、選択した音声ファイルがインターネット経由でCloudflare Workerを通じてOpenAIに送信されます。元の録音は端末内に残ります。</p>
+</section>
 <section class="panel" id="detailPanel"></section>
 </main>
 <nav><button class="active" data-tab="home"><b>⌂</b>ホーム</button><button data-tab="record"><b>◉</b>録音</button><button data-tab="search"><b>⌕</b>検索</button><button data-tab="ai"><b>✧</b>AI質問</button></nav>
 <div class="toast" id="toast"></div>
 <script>
-const $=id=>document.getElementById(id);let db,mediaRecorder=null,stream=null,chunks=[],recordStarted=null;
+const $=id=>document.getElementById(id);let db,mediaRecorder=null,stream=null,chunks=[],recordStarted=null,activeObjectUrl=null;
 const panels=['notePanel','searchPanel','listPanel','settingsPanel','detailPanel'];
-function toast(s){$('toast').textContent=s;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3200)}
+const DEFAULT_WORKER_URL='https://my-memory-ai-api.takack35.workers.dev/';
+function toast(s){$('toast').textContent=s;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3600)}
 function dateText(d){return new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d))}
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('MyMemoryAI',1);r.onupgradeneeded=()=>r.result.createObjectStore('entries',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)})}
 function store(entry){return new Promise((res,rej)=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').add(entry).onsuccess=e=>res(e.target.result);tx.onerror=()=>rej(tx.error)})}
+function updateEntry(entry){return new Promise((res,rej)=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').put(entry);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
 function getAll(){return new Promise((res,rej)=>{const r=db.transaction('entries').objectStore('entries').getAll();r.onsuccess=()=>res(r.result.sort((a,b)=>b.created-a.created));r.onerror=()=>rej(r.error)})}
 function remove(id){return new Promise(res=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').delete(Number(id));tx.oncomplete=res})}
 function showPanel(id){panels.forEach(p=>$(p).classList.remove('show'));$('homeView').style.display=id?'none':'block';if(id)$(id).classList.add('show')}
 function setTab(tab){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));if(tab==='home'){showPanel(null);$('pageTitle').textContent='今日の記憶'}else if(tab==='search'){showPanel('searchPanel');$('pageTitle').textContent='記憶を探す';$('searchInput').focus()}else if(tab==='record'){showPanel(null);$('pageTitle').textContent='音声を記録';$('recordBtn').scrollIntoView({behavior:'smooth',block:'center'})}else{showPanel('searchPanel');$('pageTitle').textContent='AI質問';toast('AI質問機能は今後追加します。現在は端末内検索を利用できます。')}}
 async function render(){const entries=await getAll();$('recentEntries').innerHTML=entries.slice(0,5).map(card).join('')||'<div class="empty">まだ記録はありません。最初のメモや録音を残してみましょう。</div>';$('allList').innerHTML=entries.map(card).join('')||'<div class="empty">記録はありません。</div>'}
-function card(e){return `<article class="entry" data-id="${e.id}"><div class="entry-icon">${e.type==='audio'?'🎙️':'📝'}</div><div class="entry-main"><div class="entry-title">${escapeHTML(e.title||'無題の記録')}</div><div class="entry-meta">${dateText(e.created)} · ${escapeHTML(e.category||'日常')} · ${e.type==='audio'?'音声':'メモ'}</div></div><span class="chevron">›</span></article>`}
+function card(e){const preview=e.transcript?' · 文字起こし済み':'';return `<article class="entry" data-id="${e.id}"><div class="entry-icon">${e.type==='audio'?'🎙️':'📝'}</div><div class="entry-main"><div class="entry-title">${escapeHTML(e.title||'無題の記録')}</div><div class="entry-meta">${dateText(e.created)} · ${escapeHTML(e.category||'日常')} · ${e.type==='audio'?'音声':'メモ'}${preview}</div></div><span class="chevron">›</span></article>`}
 function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function detail(id){const e=(await getAll()).find(x=>x.id===Number(id));if(!e)return;showPanel('detailPanel');$('pageTitle').textContent='記録の詳細';$('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}<button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button>`;if(e.type==='audio')$('detailPanel').querySelector('audio').src=URL.createObjectURL(e.blob);$('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};$('backList').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'}}
+function loadAiSettings(){const s=JSON.parse(localStorage.getItem('mma_ai_settings')||'{}');$('workerUrl').value=s.url||DEFAULT_WORKER_URL;$('appToken').value=s.token||''}
+function getAiSettings(){return JSON.parse(localStorage.getItem('mma_ai_settings')||'{}')}
+async function transcribeEntry(id){
+ const entry=(await getAll()).find(x=>x.id===Number(id));if(!entry||entry.type!=='audio'||!entry.blob){toast('音声データが見つかりません。');return}
+ const cfg=getAiSettings();if(!cfg.url||!cfg.token){toast('先に設定画面でWorker URLとアクセス用トークンを保存してください。');return}
+ if(!confirm('この音声ファイルをCloudflare Worker経由でOpenAIに送信し、文字起こしします。元の録音は端末内に残ります。送信してよいですか？'))return;
+ const btn=$('transcribeBtn');btn.disabled=true;btn.textContent='文字起こし中…';
+ try{
+   const form=new FormData();const mime=entry.blob.type||'audio/webm';let ext='webm';if(mime.includes('mp4')||mime.includes('m4a'))ext='m4a';else if(mime.includes('wav'))ext='wav';else if(mime.includes('ogg'))ext='ogg';else if(mime.includes('mpeg')||mime.includes('mp3'))ext='mp3';
+   form.append('file',entry.blob,`recording.${ext}`);
+   const response=await fetch(cfg.url.replace(/\/?$/,'/')+'transcribe',{method:'POST',headers:{Authorization:`Bearer ${cfg.token}`},body:form});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(result.error||`サーバーエラー (${response.status})`);
+   if(!result.text)throw new Error('文字起こし結果が空でした。');
+   entry.transcript=result.text;entry.transcribedAt=Date.now();await updateEntry(entry);toast('文字起こしが完了しました。');await detail(entry.id);
+ }catch(err){toast(`文字起こしに失敗しました：${err.message}`);btn.disabled=false;btn.textContent='音声を文字起こしする'}
+}
+async function detail(id){
+ const e=(await getAll()).find(x=>x.id===Number(id));if(!e)return;showPanel('detailPanel');$('pageTitle').textContent='記録の詳細';
+ $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}${e.transcript?`<div class="section-label" style="margin-top:18px">文字起こし</div><div class="transcript-box">${escapeHTML(e.transcript)}</div><button class="secondary" id="copyTranscript">文字起こしをコピー</button>`:''}<div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
+ if(e.type==='audio'){if(activeObjectUrl)URL.revokeObjectURL(activeObjectUrl);activeObjectUrl=URL.createObjectURL(e.blob);$('detailPanel').querySelector('audio').src=activeObjectUrl;$('transcribeBtn').onclick=()=>transcribeEntry(e.id)}
+ if(e.transcript)$('copyTranscript').onclick=async()=>{await navigator.clipboard.writeText(e.transcript);toast('文字起こしをコピーしました')};
+ $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
+ $('backList').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'}
+}
 $('today').textContent=new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'long',day:'numeric',weekday:'long'}).format(new Date());
 $('recordBtn').onclick=async()=>{if(!mediaRecorder||mediaRecorder.state==='inactive'){try{if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){toast('このブラウザでは録音に対応していません。iPhoneではSafariで開いてください。');return}stream=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];mediaRecorder=new MediaRecorder(stream);mediaRecorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};mediaRecorder.onstop=async()=>{const blob=new Blob(chunks,{type:mediaRecorder.mimeType||'audio/webm'});stream.getTracks().forEach(t=>t.stop());stream=null;const title=prompt('録音のタイトルを入力してください','音声メモ '+dateText(Date.now()));if(title!==null){await store({type:'audio',title:title||'音声メモ',category:'日常',created:recordStarted,blob});await render();toast('音声を端末内に保存しました')}};recordStarted=Date.now();mediaRecorder.start();$('recordBtn').classList.add('recording');$('recordBtn').textContent='■';$('recordState').textContent='● 録音中';$('recordCaption').textContent='タップして録音を終了'}catch(e){toast('マイクを利用できません。ブラウザのマイク許可を確認してください。')}}else{mediaRecorder.stop();$('recordBtn').classList.remove('recording');$('recordBtn').textContent='🎙';$('recordState').textContent='● 待機中';$('recordCaption').textContent='タップして録音開始'}};
 $('newNote').onclick=()=>{showPanel('notePanel');$('pageTitle').textContent='メモを書く';$('noteTitle').value='';$('noteBody').value=''};
 $('cancelNote').onclick=()=>{showPanel(null);$('pageTitle').textContent='今日の記憶'};
 $('saveNote').onclick=async()=>{const body=$('noteBody').value.trim(),title=$('noteTitle').value.trim();if(!body){toast('メモの内容を入力してください');return}await store({type:'note',title:title||body.slice(0,30),body,category:$('noteCategory').value,created:Date.now()});showPanel(null);$('pageTitle').textContent='今日の記憶';await render();toast('メモを保存しました')};
 $('goSearch').onclick=()=>setTab('search');$('allEntries').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'};
-$('searchInput').oninput=async()=>{const q=$('searchInput').value.trim().toLowerCase(),es=await getAll(),matches=q?es.filter(e=>(e.title+' '+(e.body||'')+' '+e.category).toLowerCase().includes(q)):[];$('searchResults').innerHTML=matches.map(card).join('')||(q?'<div class="empty">該当する記録はありません。</div>':'<div class="empty">キーワードを入力してください。</div>')};
+$('searchInput').oninput=async()=>{const q=$('searchInput').value.trim().toLowerCase(),es=await getAll(),matches=q?es.filter(e=>(e.title+' '+(e.body||'')+' '+(e.transcript||'')+' '+e.category).toLowerCase().includes(q)):[];$('searchResults').innerHTML=matches.map(card).join('')||(q?'<div class="empty">該当する記録はありません。</div>':'<div class="empty">キーワードを入力してください。</div>')};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 document.addEventListener('click',e=>{const c=e.target.closest('.entry');if(c)detail(c.dataset.id)});
-$('settingsBtn').onclick=()=>{showPanel('settingsPanel');$('pageTitle').textContent='設定'};
-$('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',audioNote:e.type==='audio'?'音声ファイルは個別バックアップ対象です':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
+$('settingsBtn').onclick=()=>{showPanel('settingsPanel');$('pageTitle').textContent='設定';loadAiSettings()};
+$('saveAiSettings').onclick=()=>{const url=$('workerUrl').value.trim(),token=$('appToken').value.trim();if(!url.startsWith('https://')){toast('Worker URLはhttps://から入力してください');return}if(!token){toast('アクセス用トークンを入力してください');return}localStorage.setItem('mma_ai_settings',JSON.stringify({url,token}));toast('文字起こし接続設定を保存しました')};
+$('clearAiSettings').onclick=()=>{localStorage.removeItem('mma_ai_settings');$('appToken').value='';toast('接続設定を消去しました')};
+$('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',transcript:e.transcript||'',audioNote:e.type==='audio'?'音声ファイル本体はこのJSONには含まれません':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
