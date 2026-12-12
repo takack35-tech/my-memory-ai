@@ -59,13 +59,13 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 <section class="panel" id="listPanel"><div class="section-label">すべての記録</div><div id="allList" class="entries"></div></section>
 <section class="panel" id="settingsPanel">
 <div class="section-label">文字起こし接続設定</div>
-<p class="small">Cloudflare WorkerのURLとアクセス用トークンを入力します。トークンはこのブラウザ内に保存し、GitHub上のHTMLには書き込みません。</p>
+<p class="small">自宅PCのローカル文字起こしサーバーのURLとアクセス用トークンを入力します。音声はインターネット上のAIサービスには送信されず、自宅PC内で文字起こしされます。</p>
 <label class="small">Worker URL</label><input id="workerUrl" type="url" placeholder="https://xxxxx.workers.dev">
 <label class="small">アクセス用トークン</label><input id="appToken" type="password" autocomplete="off" placeholder="Cloudflareに登録したAPP_ACCESS_TOKEN">
 <div class="row"><button class="primary" id="saveAiSettings">接続設定を保存</button><button class="secondary" id="clearAiSettings">設定を消去</button></div>
 <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
 <div class="section-label">データ管理</div><p class="small">記録はこのブラウザの端末内データベースに保存します。Safariの履歴・Webサイトデータを消去すると失われる場合があります。定期的にエクスポートしてください。</p><div class="row"><button class="secondary" id="exportBtn">データを書き出す</button><button class="danger" id="deleteAllBtn">全記録を削除</button></div>
-<p class="small">音声の文字起こしを実行すると、選択した音声ファイルがインターネット経由でCloudflare Workerを通じてOpenAIに送信されます。元の録音は端末内に残ります。</p>
+<p class="small">音声ファイルは自宅内のWindows PCへ送信され、PC内で文字起こしされます。外部AIサービスや外部サーバーには送信しません。</p>
 </section>
 <section class="panel" id="detailPanel"></section>
 </main>
@@ -92,7 +92,7 @@ function getAiSettings(){return JSON.parse(localStorage.getItem('mma_ai_settings
 async function transcribeEntry(id){
  const entry=(await getAll()).find(x=>x.id===Number(id));if(!entry||entry.type!=='audio'||!entry.blob){toast('音声データが見つかりません。');return}
  const cfg=getAiSettings();if(!cfg.url||!cfg.token){toast('先に設定画面でWorker URLとアクセス用トークンを保存してください。');return}
- if(!confirm('この音声ファイルをCloudflare Worker経由でOpenAIに送信し、文字起こしします。元の録音は端末内に残ります。送信してよいですか？'))return;
+ if(!confirm('この音声ファイルを自宅内のWindows PCへ送信し、PC内で文字起こしします。外部サーバーには送信されません。続行しますか？'))return;
  const btn=$('transcribeBtn');btn.disabled=true;btn.textContent='文字起こし中…';
  try{
    const form=new FormData();const mime=entry.blob.type||'audio/webm';let ext='webm';if(mime.includes('mp4')||mime.includes('m4a'))ext='m4a';else if(mime.includes('wav'))ext='wav';else if(mime.includes('ogg'))ext='ogg';else if(mime.includes('mpeg')||mime.includes('mp3'))ext='mp3';
@@ -107,7 +107,7 @@ async function transcribeEntry(id){
 async function detail(id){
  const e=(await getAll()).find(x=>x.id===Number(id));if(!e)return;showPanel('detailPanel');$('pageTitle').textContent='記録の詳細';
  $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}${e.transcript?`<div class="section-label" style="margin-top:18px">文字起こし</div><div class="transcript-box">${escapeHTML(e.transcript)}</div><button class="secondary" id="copyTranscript">文字起こしをコピー</button>`:''}<div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
- if(e.type==='audio'){if(activeObjectUrl)URL.revokeObjectURL(activeObjectUrl);activeObjectUrl=URL.createObjectURL(e.blob);$('detailPanel').querySelector('audio').src=activeObjectUrl;$('transcribeBtn').onclick=()=>transcribeEntry(e.id)}
+ if(e.type==='audio'){if(activeObjectUrl)URL.revokeObjectURL(activeObjectUrl);activeObjectUrl=URL.createObjectURL(e.blob);$('detailPanel').querySelector('audio').src=activeObjectUrl;$('detailPanel').querySelector('audio').load();$('detailPanel').querySelector('audio').load();$('transcribeBtn').onclick=()=>transcribeEntry(e.id)}
  if(e.transcript)$('copyTranscript').onclick=async()=>{await navigator.clipboard.writeText(e.transcript);toast('文字起こしをコピーしました')};
  $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
  $('backList').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'}
