@@ -38,6 +38,13 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 .transcript-box{white-space:pre-wrap;line-height:1.75;background:#f7f8fb;border-radius:12px;padding:13px;margin:10px 0;font-size:14px}
 .toast{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);background:#202733;color:white;padding:11px 16px;border-radius:12px;font-size:12px;opacity:0;pointer-events:none;transition:.2s;max-width:90%;text-align:center;z-index:10}.toast.show{opacity:1}
 @media(min-width:600px){body{padding:24px 0}.app{border-radius:28px;box-shadow:0 12px 50px #1e283c14;overflow:hidden}}
+#editor{width:min(94vw,480px);max-height:88dvh;border:0;border-radius:18px;padding:20px;color:var(--ink)}
+#editor::backdrop{background:#10182b88}
+#editor input,#editor textarea{font-size:16px}
+#editBody{min-height:28dvh;line-height:1.6}
+.transcript-box{overflow-wrap:anywhere}
+#transcriptPanel summary,#editor summary{cursor:pointer;padding:10px 0;color:var(--accent)}
+#editError{color:#ad2332}
 </style>
 </head>
 <body>
@@ -72,6 +79,15 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 </main>
 <nav><button class="active" data-tab="home"><b>⌂</b>ホーム</button><button data-tab="record"><b>◉</b>録音</button><button data-tab="search"><b>⌕</b>検索</button><button data-tab="ai"><b>✧</b>AI質問</button></nav>
 <div class="toast" id="toast"></div>
+<dialog id="editor" aria-labelledby="editorHeading">
+  <h2 id="editorHeading">文字起こしを編集</h2>
+  <label for="editTitle">タイトル</label><input id="editTitle">
+  <details id="editReference"><summary>原文を確認</summary><div class="transcript-box" id="editOriginal"></div></details>
+  <label for="editBody">編集後の文章</label><textarea id="editBody"></textarea>
+  <p>原文は残ります。編集内容はこの端末だけに保存します。</p>
+  <p id="editError" role="alert"></p>
+  <div class="row"><button class="primary" id="saveEdit">端末に保存</button><button class="secondary" id="cancelEdit">キャンセル</button></div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id);let db,mediaRecorder=null,stream=null,chunks=[],recordStarted=null,activeObjectUrl=null;
 const panels=['notePanel','searchPanel','listPanel','settingsPanel','detailPanel'];
@@ -81,13 +97,31 @@ function toast(s){$('toast').textContent=s;$('toast').classList.add('show');setT
 function dateText(d){return new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d))}
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('MyMemoryAI',1);r.onupgradeneeded=()=>r.result.createObjectStore('entries',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)})}
 function store(entry){return new Promise((res,rej)=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').add(entry).onsuccess=e=>res(e.target.result);tx.onerror=()=>rej(tx.error)})}
-function updateEntry(entry){return new Promise((res,rej)=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').put(entry);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+// 最新の記録を読み、同じトランザクションで変更項目を反映する。
+function changeAudio(id,change){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('entries','readwrite');
+    const entries=tx.objectStore('entries');
+    const request=entries.get(id);
+    let entry,reason;
+    request.onsuccess=()=>{
+      entry=request.result;
+      try{
+        if(entry?.type!=='audio')throw new Error('元の記録が見つかりません。');
+        change(entry);
+        entries.put(entry);
+      }catch(error){reason=error;tx.abort()}
+    };
+    tx.oncomplete=()=>resolve(entry);
+    tx.onabort=()=>reject(reason||new Error('保存できませんでした。空き容量を確認してください。'));
+  });
+}
 function getAll(){return new Promise((res,rej)=>{const r=db.transaction('entries').objectStore('entries').getAll();r.onsuccess=()=>res(r.result.sort((a,b)=>b.created-a.created));r.onerror=()=>rej(r.error)})}
 function remove(id){return new Promise(res=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').delete(Number(id));tx.oncomplete=res})}
 function showPanel(id){panels.forEach(p=>$(p).classList.remove('show'));$('homeView').style.display=id?'none':'block';if(id)$(id).classList.add('show')}
 function setTab(tab){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));if(tab==='home'){showPanel(null);$('pageTitle').textContent='今日の記憶'}else if(tab==='search'){showPanel('searchPanel');$('pageTitle').textContent='記憶を探す';$('searchInput').focus()}else if(tab==='record'){showPanel(null);$('pageTitle').textContent='音声を記録';$('recordBtn').scrollIntoView({behavior:'smooth',block:'center'})}else{showPanel('searchPanel');$('pageTitle').textContent='AI質問';toast('AI質問機能は今後追加します。現在は端末内検索を利用できます。')}}
 async function render(){const entries=await getAll();$('recentEntries').innerHTML=entries.slice(0,5).map(card).join('')||'<div class="empty">まだ記録はありません。最初のメモや録音を残してみましょう。</div>';$('allList').innerHTML=entries.map(card).join('')||'<div class="empty">記録はありません。</div>'}
-function card(e){const preview=e.transcript?' · 文字起こし済み':'';return `<article class="entry" data-id="${e.id}"><div class="entry-icon">${e.type==='audio'?'🎙️':'📝'}</div><div class="entry-main"><div class="entry-title">${escapeHTML(e.title||'無題の記録')}</div><div class="entry-meta">${dateText(e.created)} · ${escapeHTML(e.category||'日常')} · ${e.type==='audio'?'音声':'メモ'}${preview}</div></div><span class="chevron">›</span></article>`}
+function card(e){const preview=e.editedTranscript?' · 編集済み':e.transcript?' · 文字起こし済み':'';return `<article class="entry" data-id="${e.id}"><div class="entry-icon">${e.type==='audio'?'🎙️':'📝'}</div><div class="entry-main"><div class="entry-title">${escapeHTML(e.title||'無題の記録')}</div><div class="entry-meta">${dateText(e.created)} · ${escapeHTML(e.category||'日常')} · ${e.type==='audio'?'音声':'メモ'}${preview}</div></div><span class="chevron">›</span></article>`}
 function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function getHomeToken(){
   try{
@@ -121,11 +155,18 @@ async function transcribeEntry(id){
    const result=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(result.error||`サーバーエラー (${response.status})`);
    if(!result.text)throw new Error('文字起こし結果が空でした。');
-   entry.transcript=result.text;
-   entry.transcribedAt=Date.now();
-   await updateEntry(entry);
+   const saved=await changeAudio(entry.id,current=>{
+     if(current.transcript){
+       current.retranscript=result.text;
+       current.retranscribedAt=Date.now();
+     }else{
+       current.transcript=result.text;
+       current.transcribedAt=Date.now();
+     }
+   });
    // 再生中のプレーヤーを維持し、別の記録に移動した場合は画面を切り替えない。
-   if($('detailPanel').dataset.entryId===String(entry.id))showTranscript(entry.transcript);
+   if($('detailPanel').dataset.entryId===String(entry.id))showTranscript(saved);
+   render();
    toast('文字起こしが完了しました。');
  }catch(err){
    toast(`文字起こしに失敗しました：${err.message}`);
@@ -134,13 +175,75 @@ async function transcribeEntry(id){
    btn.textContent='音声を文字起こしする';
  }
 }
-function showTranscript(text){
-  $('transcriptPanel').hidden=!text;
-  $('transcriptText').textContent=text||'';
+function showTranscript(entry){
+  const panel=$('transcriptPanel');
+  panel.hidden=!entry.transcript;
+  if(panel.hidden)return;
+  const edited=!!entry.editedTranscript;
+  const text=entry.editedTranscript||entry.retranscript||entry.transcript;
+  const label=edited?'編集済み · '+dateText(entry.editedAt):entry.retranscript?'再文字起こし結果':'文字起こし原文';
+  panel.innerHTML=`
+    <div class="section-label" style="margin-top:18px">${label}</div>
+    <div class="transcript-box" id="transcriptText"></div>
+    <div class="row"><button class="primary" id="editTranscript">文章を編集</button>
+    <button class="secondary" id="copyTranscript">コピー</button></div>
+    <details id="originalPanel"><summary>文字起こし原文</summary><div class="transcript-box" id="originalText"></div></details>
+    <details id="retryPanel"><summary>最新の再文字起こし結果</summary><div class="transcript-box" id="retryText"></div></details>`;
+  $('transcriptText').textContent=text;
+  $('originalPanel').hidden=!edited&&!entry.retranscript;
+  $('originalText').textContent=entry.transcript;
+  $('retryPanel').hidden=!edited||!entry.retranscript;
+  $('retryText').textContent=entry.retranscript||'';
+  $('editTranscript').onclick=()=>openEditor(entry,text);
   $('copyTranscript').onclick=async()=>{
-    await navigator.clipboard.writeText($('transcriptText').textContent);
-    toast('文字起こしをコピーしました');
+    await navigator.clipboard.writeText(text);
+    toast('表示中の文章をコピーしました');
   };
+}
+function openEditor(entry,text){
+  const dialog=$('editor');
+  const save=$('saveEdit');
+  $('editTitle').value=entry.title||'';
+  $('editBody').value=text;
+  $('editReference').open=false;
+  $('editOriginal').textContent=entry.transcript;
+  $('editError').textContent='';
+  const cancel=()=>{
+    if(save.disabled)return;
+    if(($('editBody').value!==text||$('editTitle').value!==(entry.title||''))&&!confirm('未保存の変更を破棄しますか？'))return;
+    dialog.close();
+  };
+  dialog.oncancel=event=>{event.preventDefault();cancel()};
+  $('cancelEdit').onclick=cancel;
+  save.onclick=async()=>{
+    const body=$('editBody').value;
+    const title=$('editTitle').value.trim();
+    if(!body.trim()){$('editError').textContent='文章を入力してください。';return}
+    save.disabled=true;
+    $('editBody').readOnly=$('editTitle').readOnly=true;
+    try{
+      const saved=await changeAudio(entry.id,current=>{
+        if(current.editedAt!==entry.editedAt)throw new Error('別の画面で更新されています。入力内容をコピーしてから開き直してください。');
+        current.editedTranscript=body;
+        current.editedAt=Date.now();
+        current.title=title||current.title;
+      });
+      dialog.close();
+      if($('detailPanel').dataset.entryId===String(saved.id)){
+        $('detailPanel').querySelector('h2').textContent=saved.title||'無題の記録';
+        showTranscript(saved);
+      }
+      toast('編集した文章を端末に保存しました');
+      render();
+      if($('searchInput').value)$('searchInput').oninput();
+    }catch(error){
+      $('editError').textContent=error.message;
+    }finally{
+      save.disabled=false;
+      $('editBody').readOnly=$('editTitle').readOnly=false;
+    }
+  };
+  dialog.showModal();
 }
 async function detail(id){
  const e=(await getAll()).find(x=>x.id===Number(id));if(!e)return;showPanel('detailPanel');$('pageTitle').textContent='記録の詳細';
@@ -152,13 +255,13 @@ async function detail(id){
    activeObjectUrl=null;
  }
  $('detailPanel').dataset.entryId=String(e.id);
- $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}<div id="transcriptPanel" hidden><div class="section-label" style="margin-top:18px">文字起こし</div><div class="transcript-box" id="transcriptText"></div><button class="secondary" id="copyTranscript">文字起こしをコピー</button></div><div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
+ $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}<div id="transcriptPanel" hidden></div><div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
  if(e.type==='audio'){
    activeObjectUrl=URL.createObjectURL(e.blob);
    $('detailPanel').querySelector('audio').src=activeObjectUrl;
    $('transcribeBtn').onclick=()=>transcribeEntry(e.id);
  }
- showTranscript(e.transcript);
+ showTranscript(e);
  $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
  $('backList').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'}
 }
@@ -168,7 +271,7 @@ $('newNote').onclick=()=>{showPanel('notePanel');$('pageTitle').textContent='メ
 $('cancelNote').onclick=()=>{showPanel(null);$('pageTitle').textContent='今日の記憶'};
 $('saveNote').onclick=async()=>{const body=$('noteBody').value.trim(),title=$('noteTitle').value.trim();if(!body){toast('メモの内容を入力してください');return}await store({type:'note',title:title||body.slice(0,30),body,category:$('noteCategory').value,created:Date.now()});showPanel(null);$('pageTitle').textContent='今日の記憶';await render();toast('メモを保存しました')};
 $('goSearch').onclick=()=>setTab('search');$('allEntries').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'};
-$('searchInput').oninput=async()=>{const q=$('searchInput').value.trim().toLowerCase(),es=await getAll(),matches=q?es.filter(e=>(e.title+' '+(e.body||'')+' '+(e.transcript||'')+' '+e.category).toLowerCase().includes(q)):[];$('searchResults').innerHTML=matches.map(card).join('')||(q?'<div class="empty">該当する記録はありません。</div>':'<div class="empty">キーワードを入力してください。</div>')};
+$('searchInput').oninput=async()=>{const q=$('searchInput').value.trim().toLowerCase(),es=await getAll(),matches=q?es.filter(e=>(e.title+' '+(e.body||'')+' '+[e.transcript,e.retranscript,e.editedTranscript].join(' ')+' '+e.category).toLowerCase().includes(q)):[];$('searchResults').innerHTML=matches.map(card).join('')||(q?'<div class="empty">該当する記録はありません。</div>':'<div class="empty">キーワードを入力してください。</div>')};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 document.addEventListener('click',e=>{const c=e.target.closest('.entry');if(c)detail(c.dataset.id)});
 $('settingsBtn').onclick=()=>{showPanel('settingsPanel');$('pageTitle').textContent='設定';loadAiSettings()};
@@ -179,7 +282,7 @@ $('saveAiSettings').onclick=()=>{
   toast('自宅PCの接続設定を保存しました');
 };
 $('clearAiSettings').onclick=()=>{localStorage.removeItem('mma_ai_settings');$('appToken').value='';toast('接続設定を消去しました')};
-$('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',transcript:e.transcript||'',audioNote:e.type==='audio'?'音声ファイル本体はこのJSONには含まれません':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
+$('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',transcript:e.transcript||'',transcribedAt:e.transcribedAt??null,retranscript:e.retranscript??null,retranscribedAt:e.retranscribedAt??null,editedTranscript:e.editedTranscript??null,editedAt:e.editedAt??null,audioNote:e.type==='audio'?'音声ファイル本体はこのJSONには含まれません':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
