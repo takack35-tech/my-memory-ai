@@ -121,14 +121,44 @@ async function transcribeEntry(id){
    const result=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(result.error||`サーバーエラー (${response.status})`);
    if(!result.text)throw new Error('文字起こし結果が空でした。');
-   entry.transcript=result.text;entry.transcribedAt=Date.now();await updateEntry(entry);toast('文字起こしが完了しました。');await detail(entry.id);
- }catch(err){toast(`文字起こしに失敗しました：${err.message}`);btn.disabled=false;btn.textContent='音声を文字起こしする'}
+   entry.transcript=result.text;
+   entry.transcribedAt=Date.now();
+   await updateEntry(entry);
+   // 再生中のプレーヤーを維持し、別の記録に移動した場合は画面を切り替えない。
+   if($('detailPanel').dataset.entryId===String(entry.id))showTranscript(entry.transcript);
+   toast('文字起こしが完了しました。');
+ }catch(err){
+   toast(`文字起こしに失敗しました：${err.message}`);
+ }finally{
+   btn.disabled=false;
+   btn.textContent='音声を文字起こしする';
+ }
+}
+function showTranscript(text){
+  $('transcriptPanel').hidden=!text;
+  $('transcriptText').textContent=text||'';
+  $('copyTranscript').onclick=async()=>{
+    await navigator.clipboard.writeText($('transcriptText').textContent);
+    toast('文字起こしをコピーしました');
+  };
 }
 async function detail(id){
  const e=(await getAll()).find(x=>x.id===Number(id));if(!e)return;showPanel('detailPanel');$('pageTitle').textContent='記録の詳細';
- $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}${e.transcript?`<div class="section-label" style="margin-top:18px">文字起こし</div><div class="transcript-box">${escapeHTML(e.transcript)}</div><button class="secondary" id="copyTranscript">文字起こしをコピー</button>`:''}<div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
- if(e.type==='audio'){if(activeObjectUrl)URL.revokeObjectURL(activeObjectUrl);activeObjectUrl=URL.createObjectURL(e.blob);$('detailPanel').querySelector('audio').src=activeObjectUrl;$('detailPanel').querySelector('audio').load();$('detailPanel').querySelector('audio').load();$('transcribeBtn').onclick=()=>transcribeEntry(e.id)}
- if(e.transcript)$('copyTranscript').onclick=async()=>{await navigator.clipboard.writeText(e.transcript);toast('文字起こしをコピーしました')};
+ if(activeObjectUrl){
+   const previous=$('detailPanel').querySelector('audio');
+   previous?.pause();
+   previous?.removeAttribute('src');
+   URL.revokeObjectURL(activeObjectUrl);
+   activeObjectUrl=null;
+ }
+ $('detailPanel').dataset.entryId=String(e.id);
+ $('detailPanel').innerHTML=`<div class="section-label">${e.type==='audio'?'音声記録':'メモ'}</div><h2>${escapeHTML(e.title||'無題の記録')}</h2><p class="small">${dateText(e.created)} · ${escapeHTML(e.category||'日常')}</p>${e.type==='audio'?'<audio controls style="width:100%"></audio><p class="small">音声ファイルはこの端末内に保存されています。</p><button class="primary" id="transcribeBtn">音声を文字起こしする</button>':`<p style="white-space:pre-wrap;line-height:1.7">${escapeHTML(e.body||'')}</p>`}<div id="transcriptPanel" hidden><div class="section-label" style="margin-top:18px">文字起こし</div><div class="transcript-box" id="transcriptText"></div><button class="secondary" id="copyTranscript">文字起こしをコピー</button></div><div style="margin-top:16px"><button class="danger" id="deleteEntry">この記録を削除</button> <button class="secondary" id="backList">戻る</button></div>`;
+ if(e.type==='audio'){
+   activeObjectUrl=URL.createObjectURL(e.blob);
+   $('detailPanel').querySelector('audio').src=activeObjectUrl;
+   $('transcribeBtn').onclick=()=>transcribeEntry(e.id);
+ }
+ showTranscript(e.transcript);
  $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
  $('backList').onclick=()=>{showPanel('listPanel');$('pageTitle').textContent='すべての記録'}
 }

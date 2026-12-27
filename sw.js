@@ -1,4 +1,4 @@
-const CACHE_NAME='my-memory-ai-v4';
+const CACHE_NAME='my-memory-ai-v5';
 // 更新前から開いている画面の送信も、新しい制御が有効になった時点で制限する。
 self.addEventListener('fetch',event=>{
   const request=event.request;
@@ -15,7 +15,7 @@ self.addEventListener('install',event=>{
 });
 self.addEventListener('activate',event=>{
   event.waitUntil(caches.keys()
-    .then(keys=>Promise.all(keys.filter(key=>/^my-memory-ai-v[123]$/.test(key)).map(key=>caches.delete(key))))
+    .then(keys=>Promise.all(keys.filter(key=>/^my-memory-ai-v[1-4]$/.test(key)).map(key=>caches.delete(key))))
     .then(()=>self.clients.claim()));
 });
 self.addEventListener('fetch',event=>{
