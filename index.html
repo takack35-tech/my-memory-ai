@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="connect-src https://192.168.3.205:8765/transcribe https://192.168.3.205:8765/knowledge">
+<meta http-equiv="Content-Security-Policy" content="connect-src https://192.168.3.205:8765/transcribe https://192.168.3.205:8765/knowledge https://192.168.3.205:8765/audio">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f7f9">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -49,6 +49,12 @@ dialog::backdrop{background:#10182b88}
 .transcript-box{overflow-wrap:anywhere}
 #transcriptPanel summary,#editor summary{cursor:pointer;padding:10px 0;color:var(--accent)}
 #editError{color:#ad2332}
+#audioChoices{max-height:36dvh;overflow:auto}
+#audioChoices label{display:block;padding:12px 2px;border-bottom:1px solid var(--line);font-size:14px}
+#audioChoices input{width:18px;height:18px;vertical-align:middle;margin:0 8px 0 0}
+#audioChoices strong{color:var(--accent)}
+#audioTransfer button:disabled{opacity:.5}
+#audioBackupMenu{margin:18px 0}
 </style>
 </head>
 <body>
@@ -76,6 +82,12 @@ dialog::backdrop{background:#10182b88}
 <label class="small" for="appToken">アクセス用トークン</label><input id="appToken" type="password" autocomplete="off" placeholder="自宅PCのトークン">
 <div class="row"><button class="primary" id="saveAiSettings">接続設定を保存</button><button class="secondary" id="clearAiSettings">設定を消去</button></div>
 <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+<div id="audioBackupMenu">
+  <div class="section-label">音声原本の管理</div>
+  <p class="small">自宅PCに接続して、録音を選んで転送できます。JSON書き出しには音声が含まれません。</p>
+  <div class="row"><button class="secondary" id="openBackup">音声をPCにバックアップ</button>
+  <button class="secondary" id="openRestore">PCから音声を復元</button></div>
+</div>
 <div class="section-label">データ管理</div><p class="small">記録はこのブラウザの端末内データベースに保存します。Safariの履歴・Webサイトデータを消去すると失われる場合があります。定期的にエクスポートしてください。</p><div class="row"><button class="secondary" id="exportBtn">データを書き出す</button><button class="danger" id="deleteAllBtn">全記録を削除</button></div>
 <p class="small">音声ファイルは自宅内のWindows PCへ送信され、PC内で文字起こしされます。外部AIサービスや外部サーバーには送信しません。</p>
 </section>
@@ -103,6 +115,12 @@ dialog::backdrop{background:#10182b88}
   <p id="pcStatus" role="status"></p>
   <div class="row"><button class="primary" id="approvePc" disabled>承認してPCに保存</button>
   <button class="secondary" id="cancelPc">キャンセル</button></div>
+</dialog>
+<dialog id="audioTransfer" aria-labelledby="audioHeading">
+  <h2 id="audioHeading"></h2><p id="audioHelp"></p>
+  <p>文字起こし・編集文は対象外です。完了するまで画面を開いたままにしてください。</p>
+  <div id="audioChoices"></div><p id="audioStatus" role="status"></p>
+  <div class="row"><button class="primary" id="startAudio"></button><button class="secondary" id="closeAudio">閉じる</button></div>
 </dialog>
 <script>
 const $=id=>document.getElementById(id);let db,mediaRecorder=null,stream=null,chunks=[],recordStarted=null,activeObjectUrl=null;
@@ -348,6 +366,11 @@ async function detail(id){
    activeObjectUrl=URL.createObjectURL(e.blob);
    $('detailPanel').querySelector('audio').src=activeObjectUrl;
    $('transcribeBtn').onclick=()=>transcribeEntry(e.id);
+   const backup=document.createElement('button');
+   backup.className='secondary';
+   backup.textContent='この音声をPCにバックアップ';
+   backup.onclick=()=>openAudio(false,e);
+   $('transcribeBtn').after(backup);
  }
  showTranscript(e);
  $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
@@ -374,5 +397,159 @@ $('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const 
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+const audioBlock=4*1024*1024;
+const audioEndpoint='https://192.168.3.205:8765/audio';
+async function audioHash(data){
+  const digest=await crypto.subtle.digest('SHA-256',data);
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+async function audioKey(created,hashes){
+  return audioHash(new TextEncoder().encode(created+':'+hashes.join('')));
+}
+async function audioRequest(data){
+  const token=getHomeToken();
+  if(!token)throw new Error('設定で自宅PCのトークンを保存してください。');
+  const form=data instanceof FormData;
+  const headers={Authorization:'Bearer '+token};
+  if(!form)headers['Content-Type']='application/json';
+  const control=new AbortController();
+  const timer=setTimeout(()=>control.abort(),90000);
+  try{
+    const response=await fetch(audioEndpoint,{
+      method:'POST',headers,body:form?data:JSON.stringify(data),
+      signal:control.signal,redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'
+    });
+    if(!response.ok){
+      const info=await response.json().catch(()=>({}));
+      throw new Error(info.error||'PCへの接続に失敗しました。');
+    }
+    return data.action==='restore'?await response.arrayBuffer():await response.json();
+  }finally{clearTimeout(timer)}
+}
+
+async function backupOriginal(entry,progress){
+  const blob=entry.blob;
+  if(!blob?.size)throw new Error('音声原本がありません。');
+  const hashes=[];
+  for(let start=0;start<blob.size;start+=audioBlock){
+    hashes.push(await audioHash(await blob.slice(start,start+audioBlock).arrayBuffer()));
+  }
+  const id=await audioKey(entry.created,hashes);
+  const meta={id,created:entry.created,title:entry.title||'音声メモ',category:entry.category||'日常',
+    mime:blob.type||'audio/webm',size:blob.size,hashes};
+  for(let i=0;i<hashes.length;i++){
+    progress('送信 '+(i+1)+' / '+hashes.length);
+    const form=new FormData();
+    form.append('approved','true');
+    form.append('meta',JSON.stringify(meta));
+    form.append('index',String(i));
+    form.append('file',blob.slice(i*audioBlock,(i+1)*audioBlock),'chunk.bin');
+    const result=await audioRequest(form);
+    if(result.saved===true&&result.id===id)return result.duplicate?'保存済み':'バックアップ完了';
+    if(result.part!==i)break;
+  }
+  throw new Error('PCへの保存を確認できませんでした。');
+}
+
+// 既存の録音を上書きせず、追加と重複確認を同じトランザクションで行う。
+function insertRestored(meta,blob){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('entries','readwrite');
+    const entries=tx.objectStore('entries');
+    const cursor=entries.openCursor();
+    let added=false;
+    cursor.onsuccess=()=>{
+      const item=cursor.result;
+      if(item){
+        if(item.value.type==='audio'&&item.value.created===meta.created)return;
+        item.continue();
+        return;
+      }
+      entries.add({type:'audio',created:meta.created,title:meta.title,category:meta.category,blob});
+      added=true;
+    };
+    tx.oncomplete=()=>resolve(added?'復元完了':'同じ録音日時の記録があるためスキップ');
+    tx.onabort=()=>reject(new Error('端末の空き容量を確認してください。'));
+  });
+}
+async function restoreOriginal(meta,progress){
+  if(await audioKey(meta.created,meta.hashes)!==meta.id)throw new Error('記録情報が一致しません。');
+  const parts=[];
+  for(let i=0;i<meta.hashes.length;i++){
+    progress('受信 '+(i+1)+' / '+meta.hashes.length);
+    const data=await audioRequest({action:'restore',approved:true,id:meta.id,index:i});
+    if(await audioHash(data)!==meta.hashes[i])throw new Error('音声が一致しません。復元を中止しました。');
+    parts.push(data);
+  }
+  const blob=new Blob(parts,{type:meta.mime});
+  if(blob.size!==meta.size)throw new Error('サイズが一致しません。');
+  return insertRestored(meta,blob);
+}
+
+function audioBusy(busy){
+  $('audioTransfer').dataset.busy=String(busy);
+  for(const el of $('audioTransfer').querySelectorAll('button,input'))el.disabled=busy;
+}
+$('audioTransfer').oncancel=event=>{
+  if(event.currentTarget.dataset.busy==='true')event.preventDefault();
+};
+$('closeAudio').onclick=()=>$('audioTransfer').close();
+$('openBackup').onclick=()=>openAudio(false);
+$('openRestore').onclick=()=>openAudio(true);
+async function openAudio(restore,one=null){
+  const list=$('audioChoices'),status=$('audioStatus'),start=$('startAudio');
+  list.replaceChildren();
+  $('audioHeading').textContent=restore?'PCから音声を復元':'音声原本をPCにバックアップ';
+  $('audioHelp').textContent=restore?'録音を端末に追加します。同じ録音日時の記録は上書きしません。':'選択した音声原本・録音日時・タイトル・カテゴリーを自宅PCに保存します。端末の原本は残ります。';
+  start.textContent=restore?'選択した音声を復元':'選択した音声をPCに保存';
+  status.textContent='一覧を確認中…';
+  $('audioTransfer').showModal();
+  start.onclick=null;
+  audioBusy(true);
+  try{
+    const response=restore?await audioRequest({action:'list'}):null;
+    const items=restore?response.items:one?[one]:(await getAll()).filter(e=>e.type==='audio');
+    const choices=items.map(entry=>{
+      const row=document.createElement('label'),box=document.createElement('input');
+      box.type='checkbox';
+      box.checked=!!one;
+      const size=restore?entry.size:entry.blob?.size||0;
+      row.append(box,document.createTextNode((entry.title||'音声メモ')+' · '+dateText(entry.created)+' · '+(size/1048576).toFixed(2)+' MB'));
+      list.append(row);
+      return {entry,box,row};
+    });
+    status.textContent=items.length?'対象を選択してください。':'対象の音声はありません。';
+    if(response?.damaged)status.textContent+=' 読み込めない記録が '+response.damaged+' 件あります。';
+    start.onclick=()=>transferSelected(choices,restore);
+  }catch(error){status.textContent=error.message}
+  finally{audioBusy(false);start.disabled=!list.childElementCount}
+}
+async function transferSelected(choices,restore){
+  const selected=choices.filter(c=>c.box.checked);
+  const status=$('audioStatus');
+  if(!selected.length){status.textContent='音声を選択してください。';return}
+  if(!confirm(selected.length+'件の音声を'+(restore?'この端末に復元':'自宅PCに保存')+'しますか？'))return;
+  audioBusy(true);
+  let done=0,skipped=0;
+  try{
+    for(const {entry,box,row} of selected){
+      const progress=msg=>{status.textContent=(done+skipped+1)+'件目：'+msg};
+      progress('照合中…');
+      const result=await (restore?restoreOriginal:backupOriginal)(entry,progress);
+      if(result==='復元完了'||result==='バックアップ完了')done++;else skipped++;
+      box.checked=false;
+      row.querySelector('strong')?.remove();
+      const badge=document.createElement('strong');
+      badge.textContent=' · '+result;
+      row.append(badge);
+    }
+    status.textContent='完了 '+done+' 件 · 保存済み／スキップ '+skipped+' 件';
+  }catch(error){
+    status.textContent='処理済み '+(done+skipped)+' 件。'+error.message+' 未処理分は再試行できます。';
+  }finally{
+    audioBusy(false);
+    if(restore)await render();
+  }
+}
 </script>
 </body></html>
