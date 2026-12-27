@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="connect-src https://192.168.3.205:8765/transcribe">
+<meta http-equiv="Content-Security-Policy" content="connect-src https://192.168.3.205:8765/transcribe https://192.168.3.205:8765/knowledge">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f7f9">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -38,8 +38,12 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 .transcript-box{white-space:pre-wrap;line-height:1.75;background:#f7f8fb;border-radius:12px;padding:13px;margin:10px 0;font-size:14px}
 .toast{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);background:#202733;color:white;padding:11px 16px;border-radius:12px;font-size:12px;opacity:0;pointer-events:none;transition:.2s;max-width:90%;text-align:center;z-index:10}.toast.show{opacity:1}
 @media(min-width:600px){body{padding:24px 0}.app{border-radius:28px;box-shadow:0 12px 50px #1e283c14;overflow:hidden}}
-#editor{width:min(94vw,480px);max-height:88dvh;border:0;border-radius:18px;padding:20px;color:var(--ink)}
-#editor::backdrop{background:#10182b88}
+dialog{width:min(94vw,480px);max-height:88dvh;border:0;border-radius:18px;padding:20px;color:var(--ink);overflow-wrap:anywhere}
+dialog::backdrop{background:#10182b88}
+#checkedPc{width:auto;margin-right:8px}
+#pcReview button:disabled{opacity:.45}
+#reviewPc{width:100%;margin-top:14px}
+#pcStatus{color:#963823}
 #editor input,#editor textarea{font-size:16px}
 #editBody{min-height:28dvh;line-height:1.6}
 .transcript-box{overflow-wrap:anywhere}
@@ -87,6 +91,18 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
   <p>原文は残ります。編集内容はこの端末だけに保存します。</p>
   <p id="editError" role="alert"></p>
   <div class="row"><button class="primary" id="saveEdit">端末に保存</button><button class="secondary" id="cancelEdit">キャンセル</button></div>
+</dialog>
+<dialog id="pcReview" aria-labelledby="pcHeading">
+  <h2 id="pcHeading">自宅PCへの保存確認</h2>
+  <p>以下の内容と記録IDを自宅PCに送り、Markdownで保存します。音声は送りません。</p>
+  <strong id="pcTitle"></strong>
+  <p id="pcMeta"></p>
+  <div class="section-label" id="pcSource"></div>
+  <div id="pcBody" class="transcript-box"></div>
+  <label><input type="checkbox" id="checkedPc">送信内容を確認しました</label>
+  <p id="pcStatus" role="status"></p>
+  <div class="row"><button class="primary" id="approvePc" disabled>承認してPCに保存</button>
+  <button class="secondary" id="cancelPc">キャンセル</button></div>
 </dialog>
 <script>
 const $=id=>document.getElementById(id);let db,mediaRecorder=null,stream=null,chunks=[],recordStarted=null,activeObjectUrl=null;
@@ -175,6 +191,75 @@ async function transcribeEntry(id){
    btn.textContent='音声を文字起こしする';
  }
 }
+function approvedFields(entry){
+  return {
+    title:entry.title||'無題の記録',category:entry.category||'日常',
+    created:entry.created,body:entry.editedTranscript||entry.retranscript||entry.transcript
+  };
+}
+function reviewForPc(entry){
+  const modal=$('pcReview');
+  const approve=$('approvePc');
+  const snapshot=approvedFields(entry);
+  const status=$('pcStatus');
+  $('pcTitle').textContent=snapshot.title;
+  $('pcMeta').textContent=dateText(snapshot.created)+' · '+snapshot.category;
+  $('pcBody').textContent=snapshot.body;
+  $('pcSource').textContent=entry.editedTranscript?'編集済みの文章':entry.retranscript?'最新の再文字起こし結果':'文字起こし原文';
+  const checked=$('checkedPc');
+  checked.checked=false;
+  approve.disabled=true;
+  status.textContent='';
+  checked.onchange=()=>{approve.disabled=!checked.checked};
+  modal.oncancel=event=>{if(checked.disabled)event.preventDefault()};
+  $('cancelPc').onclick=()=>modal.close();
+  approve.onclick=async()=>{
+    if(!checked.checked||checked.disabled)return;
+    const token=getHomeToken();
+    if(!token){status.textContent='設定で自宅PCのトークンを保存してください。';return}
+    checked.disabled=approve.disabled=$('cancelPc').disabled=true;
+    status.textContent='保存を確認しています…';
+    try{
+      // 承認した内容と最新の記録を照合し、初回送信前に再試行用IDを確定する。
+      const saved=await changeAudio(entry.id,current=>{
+        if(JSON.stringify(approvedFields(current))!==JSON.stringify(snapshot)){
+          throw new Error('内容が変更されました。詳細を開き直して確認してください。');
+        }
+        current.knowledgeId??=crypto.randomUUID();
+      });
+      const name=await sendApproved(saved.knowledgeId,snapshot,token);
+      modal.close();
+      $('pcReceipt').textContent='PC保存済み · '+name;
+      toast('自宅PCへの保存を確認しました');
+    }catch(error){
+      status.textContent=error.message+'　端末の記録は残っています。内容を確認して再試行できます。';
+    }finally{
+      checked.checked=false;
+      checked.disabled=$('cancelPc').disabled=false;
+      approve.disabled=true;
+    }
+  };
+  modal.showModal();
+}
+async function sendApproved(id,fields,token){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),20000);
+  try{
+    const response=await fetch('https://192.168.3.205:8765/knowledge',{
+      method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
+      headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({id,...fields,approved:true}),signal:controller.signal
+    });
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||result.saved!==true||!result.filename){
+      throw new Error(result.error||'PC保存に失敗しました。');
+    }
+    return result.filename;
+  }catch(error){
+    if(error.name==='AbortError'||error instanceof TypeError)throw new Error('PCとの接続を確認してください。保存完了を確認できませんでした。');
+    throw error;
+  }finally{clearTimeout(timer)}
+}
 function showTranscript(entry){
   const panel=$('transcriptPanel');
   panel.hidden=!entry.transcript;
@@ -188,7 +273,10 @@ function showTranscript(entry){
     <div class="row"><button class="primary" id="editTranscript">文章を編集</button>
     <button class="secondary" id="copyTranscript">コピー</button></div>
     <details id="originalPanel"><summary>文字起こし原文</summary><div class="transcript-box" id="originalText"></div></details>
-    <details id="retryPanel"><summary>最新の再文字起こし結果</summary><div class="transcript-box" id="retryText"></div></details>`;
+    <details id="retryPanel"><summary>最新の再文字起こし結果</summary><div class="transcript-box" id="retryText"></div></details>
+    <button class="secondary" id="reviewPc">PCに保存する内容を確認</button>
+    <div id="pcReceipt" class="small" style="overflow-wrap:anywhere" role="status"></div>`;
+  $('reviewPc').onclick=()=>reviewForPc(entry);
   $('transcriptText').textContent=text;
   $('originalPanel').hidden=!edited&&!entry.retranscript;
   $('originalText').textContent=entry.transcript;
