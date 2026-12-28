@@ -40,7 +40,11 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 @media(min-width:600px){body{padding:24px 0}.app{border-radius:28px;box-shadow:0 12px 50px #1e283c14;overflow:hidden}}
 dialog{width:min(94vw,480px);max-height:88dvh;border:0;border-radius:18px;padding:20px;color:var(--ink);overflow-wrap:anywhere}
 dialog::backdrop{background:#10182b88}
-#checkedPc{width:auto;margin-right:8px}
+#pcReview [aria-pressed]{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:12px;border:2px solid var(--line);border-radius:12px;background:white;color:var(--ink);font:inherit;text-align:left;touch-action:manipulation}
+#pcReview [aria-pressed]::before{content:"";flex:none;width:22px;height:22px;border:2px solid currentColor;border-radius:6px;text-align:center;line-height:22px}
+#pcReview [aria-pressed=true]{background:#eef1ff;color:#2942b5;border-color:currentColor}
+#pcReview [aria-pressed=true]::before{content:"✓"}
+#pcAudioHint{margin:8px 0 16px;font-size:14px}
 #pcReview button:disabled{opacity:.45}
 #reviewPc{width:100%;margin-top:14px}
 #pcStatus{color:#963823}
@@ -105,13 +109,15 @@ dialog::backdrop{background:#10182b88}
   <div class="row"><button class="primary" id="saveEdit">端末に保存</button><button class="secondary" id="cancelEdit">キャンセル</button></div>
 </dialog>
 <dialog id="pcReview" aria-labelledby="pcHeading">
-  <h2 id="pcHeading">自宅PCへの保存確認</h2>
-  <p>以下の内容と記録IDを自宅PCに送り、Markdownで保存します。音声は送りません。</p>
+  <h2 id="pcHeading" tabindex="-1" autofocus>自宅PCへの保存確認</h2>
+  <p>以下の内容と記録IDを自宅PCに送り、文章をMarkdownで保存します。</p>
   <strong id="pcTitle"></strong>
   <p id="pcMeta"></p>
   <div class="section-label" id="pcSource"></div>
   <div id="pcBody" class="transcript-box"></div>
-  <label><input type="checkbox" id="checkedPc">送信内容を確認しました</label>
+  <button type="button" id="pcAudio" aria-pressed="false" aria-describedby="pcAudioHint">音声原本もバックアップする</button>
+  <p id="pcAudioHint" role="status"></p>
+  <button type="button" id="checkedPc" aria-pressed="false" aria-label="送信内容を確認しました">送信内容を確認しました</button>
   <p id="pcStatus" role="status"></p>
   <div class="row"><button class="primary" id="approvePc" disabled>承認してPCに保存</button>
   <button class="secondary" id="cancelPc">キャンセル</button></div>
@@ -225,17 +231,36 @@ function reviewForPc(entry){
   $('pcBody').textContent=snapshot.body;
   $('pcSource').textContent=entry.editedTranscript?'編集済みの文章':entry.retranscript?'最新の再文字起こし結果':'文字起こし原文';
   const checked=$('checkedPc');
-  checked.checked=false;
-  approve.disabled=true;
+  const audio=$('pcAudio');
+  const hint=$('pcAudioHint');
+  let includeAudio=false;
+  audio.disabled=!entry.blob?.size;
+  audio.setAttribute('aria-pressed','false');
+  hint.textContent=audio.disabled?'音声原本がないため文章のみ保存します。':'文章のみ保存します。音声は送りません。';
+  // 確認と送信を分離し、再表示・送信失敗時は必ず未確認に戻す。
+  let confirmed=false;
+  function setConfirmed(value){
+    confirmed=value;
+    checked.setAttribute('aria-pressed',String(value));
+    checked.textContent=value?'確認済み（タップで解除）':'送信内容を確認しました';
+    approve.disabled=!value;
+  }
+  setConfirmed(false);
   status.textContent='';
-  checked.onchange=()=>{approve.disabled=!checked.checked};
+  checked.onclick=()=>setConfirmed(!confirmed);
+  audio.onclick=()=>{
+    includeAudio=!includeAudio;
+    audio.setAttribute('aria-pressed',String(includeAudio));
+    hint.textContent=includeAudio?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
+    setConfirmed(false);
+  };
   modal.oncancel=event=>{if(checked.disabled)event.preventDefault()};
   $('cancelPc').onclick=()=>modal.close();
   approve.onclick=async()=>{
-    if(!checked.checked||checked.disabled)return;
+    if(!confirmed||checked.disabled)return;
     const token=getHomeToken();
     if(!token){status.textContent='設定で自宅PCのトークンを保存してください。';return}
-    checked.disabled=approve.disabled=$('cancelPc').disabled=true;
+    audio.disabled=checked.disabled=approve.disabled=$('cancelPc').disabled=true;
     status.textContent='保存を確認しています…';
     try{
       // 承認した内容と最新の記録を照合し、初回送信前に再試行用IDを確定する。
@@ -246,15 +271,26 @@ function reviewForPc(entry){
         current.knowledgeId??=crypto.randomUUID();
       });
       const name=await sendApproved(saved.knowledgeId,snapshot,token);
+      const receipt=$('pcReceipt');
+      receipt.textContent='文章保存済み · '+name;
+      if(includeAudio){
+        try{
+          const result=await backupOriginal(saved,msg=>{status.textContent='文章保存済み · 音声'+msg});
+          receipt.textContent+=' ／ 音声：'+result;
+        }catch(error){
+          receipt.textContent+=' ／ 音声：保存未確認';
+          status.textContent='文章は保存済みです。音声の保存を確認できません。'+error.message+' 閉じて「この音声をPCにバックアップ」から再試行できます。';
+          return;
+        }
+      }
       modal.close();
-      $('pcReceipt').textContent='PC保存済み · '+name;
-      toast('自宅PCへの保存を確認しました');
+      toast(includeAudio?'文章と音声の保存を確認しました':'文章を自宅PCに保存しました');
     }catch(error){
-      status.textContent=error.message+'　端末の記録は残っています。内容を確認して再試行できます。';
+      status.textContent=error.message+(includeAudio?' 音声は未送信です。':'')+' 端末の記録は残っています。内容を確認して再試行できます。';
     }finally{
-      checked.checked=false;
+      setConfirmed(false);
+      audio.disabled=!entry.blob?.size;
       checked.disabled=$('cancelPc').disabled=false;
-      approve.disabled=true;
     }
   };
   modal.showModal();
