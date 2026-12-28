@@ -59,6 +59,9 @@ dialog::backdrop{background:#10182b88}
 #audioChoices strong{color:var(--accent)}
 #audioTransfer button:disabled{opacity:.5}
 #audioBackupMenu{margin:18px 0}
+#settingsBtn[data-update]{position:relative}
+#settingsBtn[data-update]::after{content:"";position:absolute;right:-2px;top:-2px;width:11px;height:11px;background:var(--accent);border:2px solid white;border-radius:50%}
+#applyUpdate:disabled{opacity:.48}
 </style>
 </head>
 <body>
@@ -80,6 +83,10 @@ dialog::backdrop{background:#10182b88}
 <section class="panel" id="searchPanel"><div class="section-label">記憶を探す</div><input id="searchInput" placeholder="タイトル・内容・カテゴリーで検索"><div id="searchResults" class="entries"><div class="empty">キーワードを入力してください。</div></div></section>
 <section class="panel" id="listPanel"><div class="section-label">すべての記録</div><div id="allList" class="entries"></div></section>
 <section class="panel" id="settingsPanel">
+<div class="section-label">アプリのバージョン　<span id="appVersion"></span></div>
+<p class="small" id="updateStatus" role="status">更新を確認中…</p>
+<div class="row"><button class="secondary" id="checkUpdate">更新を確認</button><button class="primary" id="applyUpdate" disabled>最新版に更新</button></div>
+<hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
 <div class="section-label">文字起こし接続設定</div>
 <p class="small">文字起こしの送信先は自宅PCに固定されています。自宅PCのアクセス用トークンを入力してください。</p>
 <p class="small">送信先　<code id="homeEndpoint"></code></p>
@@ -136,7 +143,16 @@ $('homeEndpoint').textContent=TRANSCRIBE_URL;
 function toast(s){$('toast').textContent=s;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3600)}
 function dateText(d){return new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d))}
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('MyMemoryAI',1);r.onupgradeneeded=()=>r.result.createObjectStore('entries',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)})}
-function store(entry){return new Promise((res,rej)=>{const tx=db.transaction('entries','readwrite');tx.objectStore('entries').add(entry).onsuccess=e=>res(e.target.result);tx.onerror=()=>rej(tx.error)})}
+let pendingWrites=0;
+function store(entry){
+  pendingWrites++;
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('entries','readwrite');
+    const request=tx.objectStore('entries').add(entry);
+    tx.oncomplete=()=>resolve(request.result);
+    tx.onabort=()=>reject(tx.error);
+  }).finally(()=>pendingWrites--);
+}
 // 最新の記録を読み、同じトランザクションで変更項目を反映する。
 function changeAudio(id,change){
   return new Promise((resolve,reject)=>{
@@ -180,11 +196,13 @@ function getHomeToken(){
   }
 }
 function loadAiSettings(){$('appToken').value=getHomeToken()}
+let transcribing=0;
 async function transcribeEntry(id){
  const entry=(await getAll()).find(x=>x.id===Number(id));if(!entry||entry.type!=='audio'||!entry.blob){toast('音声データが見つかりません。');return}
  const token=getHomeToken();if(!token){toast('設定画面で自宅PCのアクセス用トークンを保存してください。');return}
  if(!confirm(`自宅のWindows PCで文字起こしします。\n送信先：${TRANSCRIBE_URL}\nこの音声を送信しますか？`))return;
  const btn=$('transcribeBtn');btn.disabled=true;btn.textContent='文字起こし中…';
+ transcribing++;
  try{
    const form=new FormData();const mime=entry.blob.type||'audio/webm';let ext='webm';if(mime.includes('mp4')||mime.includes('m4a'))ext='m4a';else if(mime.includes('wav'))ext='wav';else if(mime.includes('ogg'))ext='ogg';else if(mime.includes('mpeg')||mime.includes('mp3'))ext='mp3';
    form.append('file',entry.blob,`recording.${ext}`);
@@ -211,6 +229,7 @@ async function transcribeEntry(id){
  }catch(err){
    toast(`文字起こしに失敗しました：${err.message}`);
  }finally{
+   transcribing--;
    btn.disabled=false;
    btn.textContent='音声を文字起こしする';
  }
@@ -424,7 +443,7 @@ $('goSearch').onclick=()=>setTab('search');$('allEntries').onclick=()=>{showPane
 $('searchInput').oninput=async()=>{const q=$('searchInput').value.trim().toLowerCase(),es=await getAll(),matches=q?es.filter(e=>(e.title+' '+(e.body||'')+' '+[e.transcript,e.retranscript,e.editedTranscript].join(' ')+' '+e.category).toLowerCase().includes(q)):[];$('searchResults').innerHTML=matches.map(card).join('')||(q?'<div class="empty">該当する記録はありません。</div>':'<div class="empty">キーワードを入力してください。</div>')};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 document.addEventListener('click',e=>{const c=e.target.closest('.entry');if(c)detail(c.dataset.id)});
-$('settingsBtn').onclick=()=>{showPanel('settingsPanel');$('pageTitle').textContent='設定';loadAiSettings()};
+$('settingsBtn').onclick=()=>{showPanel('settingsPanel');$('pageTitle').textContent='設定';loadAiSettings();checkVersion()};
 $('saveAiSettings').onclick=()=>{
   const token=$('appToken').value.trim();
   if(!token){toast('アクセス用トークンを入力してください');return}
@@ -435,7 +454,69 @@ $('clearAiSettings').onclick=()=>{localStorage.removeItem('mma_ai_settings');$('
 $('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',transcript:e.transcript||'',transcribedAt:e.transcribedAt??null,retranscript:e.retranscript??null,retranscribedAt:e.retranscribedAt??null,editedTranscript:e.editedTranscript??null,editedAt:e.editedAt??null,audioNote:e.type==='audio'?'音声ファイル本体はこのJSONには含まれません':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
-if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+const APP_VERSION=11;
+$('appVersion').textContent='v'+APP_VERSION;
+const workers=navigator.serviceWorker;
+const updateStatus=$('updateStatus'),applyUpdate=$('applyUpdate');
+let readyVersion=0,checking=false;
+// 使用中の画面と、次回の読み込みに使える版を区別する。
+async function installedVersion(){
+  const registration=await workers.register('./sw.js',{updateViaCache:'none'});
+  if(!registration.installing)await registration.update();
+  const next=registration.installing||registration.waiting||registration.active;
+  if(!next)throw Error();
+  if(next.state!=='activated')await new Promise((resolve,reject)=>{
+    const watch=()=>{
+      if(next.state==='activated')resolve();
+      if(next.state==='redundant')reject();
+    };
+    next.addEventListener('statechange',watch);
+    watch();
+  });
+  return new Promise(resolve=>{
+    const channel=new MessageChannel();
+    channel.port1.onmessage=e=>{channel.port1.close();resolve(e.data)};
+    next.postMessage('app-version',[channel.port2]);
+  });
+}
+async function checkVersion(){
+  if(checking)return;
+  if(!workers){updateStatus.textContent='この環境では更新を確認できません。';return}
+  checking=$('checkUpdate').disabled=true;
+  if(!readyVersion)updateStatus.textContent='更新を確認中…';
+  let timer;
+  try{
+    if(!navigator.onLine)throw Error();
+    const version=await Promise.race([installedVersion(),new Promise((_,reject)=>{timer=setTimeout(reject,15000)})]);
+    if(!Number.isInteger(version)||version<APP_VERSION)throw Error();
+    readyVersion=version>APP_VERSION?version:0;
+    updateStatus.textContent=readyVersion?'v'+version+' に更新できます。更新すると画面を再読み込みします。':'最新版を使用しています。';
+  }catch{
+    updateStatus.textContent=readyVersion?'v'+readyVersion+' を取得済みです。':'更新を確認できません。通信状態を確認して再試行してください。';
+  }finally{
+    clearTimeout(timer);
+    checking=$('checkUpdate').disabled=false;
+    applyUpdate.disabled=!readyVersion;
+    $('settingsBtn').toggleAttribute('data-update',!!readyVersion);
+    $('settingsBtn').setAttribute('aria-label',readyVersion?'設定（更新あり）':'設定');
+  }
+}
+$('checkUpdate').onclick=checkVersion;
+applyUpdate.onclick=()=>{
+  if(!readyVersion)return;
+  if(pendingWrites||transcribing||stream?.active||document.querySelector('dialog[open]')){
+    toast('録音や処理が終わってから更新してください');return;
+  }
+  if($('noteTitle').value||$('noteBody').value||$('appToken').value!==getHomeToken()){
+    if(!confirm('未保存の入力は失われます。再読み込みして更新しますか？'))return;
+  }
+  location.reload();
+};
+workers?.addEventListener('controllerchange',checkVersion);
+window.addEventListener('online',checkVersion);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVersion()});
+setInterval(()=>{if(!document.hidden&&!readyVersion)checkVersion()},30*60*1000);
+checkVersion();
 const audioBlock=4*1024*1024;
 const audioEndpoint='https://192.168.3.205:8765/audio';
 async function audioHash(data){
