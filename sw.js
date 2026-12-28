@@ -1,4 +1,4 @@
-const VERSION=12;
+const VERSION=13;
 const CACHE_NAME='my-memory-ai-v'+VERSION;
 self.addEventListener('message',event=>{
   if(event.data==='app-version')event.ports[0]?.postMessage(VERSION);
@@ -11,6 +11,7 @@ self.addEventListener('fetch',event=>{
   const type=request.headers.get('content-type')||'';
   const allowed=(request.url===endpoint+'/transcribe'&&type.startsWith('multipart/form-data;'))||
     (request.url===endpoint+'/knowledge'&&type==='application/json')||
+    (request.url===endpoint+'/backup'&&type==='application/json')||
     (request.url===endpoint+'/audio'&&(type==='application/json'||type.startsWith('multipart/form-data;')));
   if(request.method!=='POST'||!allowed||request.redirect!=='error'){
     event.respondWith(Response.error());
