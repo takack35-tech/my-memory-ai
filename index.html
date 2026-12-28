@@ -49,6 +49,7 @@ dialog::backdrop{background:#10182b88}
 #pcAudio{margin-top:12px}
 #approvePc{width:100%;margin-top:14px}
 #pcStatus{color:#963823}
+#pcReceipt{white-space:pre-line;color:#176541}
 #editor input,#editor textarea{font-size:16px}
 #editBody{min-height:28dvh;line-height:1.6}
 .transcript-box{overflow-wrap:anywhere}
@@ -244,7 +245,7 @@ function bindAudioChoice(entry){
   function renderAudioChoice(){
     const enabled=audio.getAttribute('aria-pressed')==='true';
     hint.textContent=!entry.blob?.size?'音声原本がないため文章のみ保存します。':
-      enabled?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
+      enabled?'文章の保存後、未保存の音声だけを自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
   }
   audio.onclick=()=>{
     audio.setAttribute('aria-pressed',String(audio.getAttribute('aria-pressed')!=='true'));
@@ -276,22 +277,30 @@ function bindPcSave(entry){
         }
         current.knowledgeId??=crypto.randomUUID();
       });
-      const name=await sendApproved(saved.knowledgeId,snapshot,token);
-      receipt.textContent='文章保存済み · '+name;
+      await sendApproved(saved.knowledgeId,snapshot,token);
+      status.textContent='';
+      receipt.textContent='✓ 文章を自宅PCに保存しました。';
       if(includeAudio){
         try{
-          const result=await backupOriginal(saved,msg=>{status.textContent='文章保存済み · 音声'+msg});
-          receipt.textContent+=' ／ 音声：'+result;
+          const progress=msg=>{receipt.textContent='✓ 文章を自宅PCに保存しました。\n'+msg};
+          progress('音声を照合中…');
+          const {sounds}=await backupInventory();
+          await withBackupIds([saved]);
+          let meta;
+          if(!saved.audioId){
+            meta=await originalMeta(await readCurrentEntry(saved));
+            await rememberBackupIds(saved,meta.id);
+            saved.audioId=meta.id;
+          }
+          const result=await ensureOriginal(saved,sounds,progress,meta,true);
+          receipt.textContent='✓ 文章を自宅PCに保存しました。\n✓ '+(result==='保存済み'?'音声原本はバックアップ済みです。':'音声原本をバックアップしました。');
         }catch(error){
-          receipt.textContent+=' ／ 音声：保存未確認';
-          status.textContent='文章は保存済みです。音声の保存を確認できません。'+error.message+' 設定の「音声をPCにバックアップ」から音声だけ再試行できます。';
-          return;
+          receipt.textContent='✓ 文章を自宅PCに保存しました。';
+          status.textContent='音声は未確認です。'+backupError(error);
         }
       }
-      status.textContent='';
-      toast(includeAudio?'文章と音声の保存を確認しました':'文章を自宅PCに保存しました');
     }catch(error){
-      status.textContent=error.message+(includeAudio?' 音声は未送信です。':'')+' 端末の記録は残っています。内容を確認して再試行できます。';
+      status.textContent='文章の保存を確認できません。'+backupError(error);
     }finally{
       savingEntries.delete(entry.id);
       controls.forEach(button=>button.disabled=false);
@@ -466,13 +475,17 @@ async function withBackupIds(entries,save=false){
     });
   }finally{ids.close()}
 }
-async function rememberBackupIds(entry,audioId){
+async function readCurrentEntry(entry){
   const current=await new Promise((resolve,reject)=>{
     const read=db.transaction('entries').objectStore('entries').get(entry.id);
     read.onsuccess=()=>resolve(read.result);
     read.onerror=()=>reject(read.error);
   });
   if(!current||current.created!==entry.created||current.type!==entry.type)throw Error('端末の記録が変更されました。');
+  return current;
+}
+async function rememberBackupIds(entry,audioId){
+  const current=await readCurrentEntry(entry);
   if(audioId)current.audioId=audioId;
   await withBackupIds([current],true);
   return current;
@@ -491,11 +504,26 @@ async function entryPayload(e){
 }
 let backingUp=false;
 const fullButton=$('fullBackup'),summary=$('backupSummary'),backupMessage=$('backupMessage');
+async function backupInventory(){
+  const inventory=await backupRequest({action:'inventory'});
+  if(!Array.isArray(inventory?.audio)||!inventory.records)throw Error('PCの保存一覧を確認できません。');
+  return {inventory,sounds:new Set(inventory.audio)};
+}
+// 保存済みなら音声本体に触れない。承認保存で記録を書き直した直後は最新のBlobを使う。
+async function ensureOriginal(entry,sounds,progress,meta,refresh=false){
+  if(sounds.has(entry.audioId))return '保存済み';
+  progress('音声の読み出し');
+  const source=refresh?await readCurrentEntry(entry):entry;
+  source.audioId=entry.audioId;
+  const result=await backupOriginal(source,progress,meta);
+  sounds.add(entry.audioId);
+  return result;
+}
 async function scanBackups(){
   const last=localStorage.getItem('fullBackupAt');
   $('backupDate').textContent='最終完了（この端末）　'+(last?dateText(Number(last)):'未実施');
-  const inventory=await backupRequest({action:'inventory'});
-  const sounds=new Set(inventory.audio),entries=await withBackupIds(await getAll());
+  const {inventory,sounds}=await backupInventory();
+  const entries=await withBackupIds(await getAll());
   let fresh=0,changed=0;
   const todo=[];
   for(const e of entries){
@@ -533,11 +561,7 @@ async function runBackup(send){
         }
         progress('端末の照合情報の保存');
         if(!e.backupId||meta)e=await rememberBackupIds(e,meta?.id);
-        if(e.type==='audio'&&!sounds.has(e.audioId)){
-          progress('音声の読み出し');
-          await backupOriginal(e,progress,meta);
-          sounds.add(e.audioId);
-        }
+        if(e.type==='audio')await ensureOriginal(e,sounds,progress,meta);
         progress('記録情報の照合');
         const payload=await entryPayload(e);
         if(inventory.records[e.backupId]!==payload.digest){
@@ -576,7 +600,7 @@ function backupRequest(data){
 }
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
-const APP_VERSION=14;
+const APP_VERSION=15;
 $('appVersion').textContent='v'+APP_VERSION;
 const workers=navigator.serviceWorker;
 const updateStatus=$('updateStatus'),applyUpdate=$('applyUpdate');
