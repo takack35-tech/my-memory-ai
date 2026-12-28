@@ -233,11 +233,14 @@ function reviewForPc(entry){
   const checked=$('checkedPc');
   const audio=$('pcAudio');
   const hint=$('pcAudioHint');
-  let includeAudio=false;
   audio.disabled=!entry.blob?.size;
-  audio.setAttribute('aria-pressed','false');
-  hint.textContent=audio.disabled?'音声原本がないため文章のみ保存します。':'文章のみ保存します。音声は送りません。';
-  // 確認と送信を分離し、再表示・送信失敗時は必ず未確認に戻す。
+  let includeAudio=!audio.disabled;
+  function renderAudioChoice(){
+    audio.setAttribute('aria-pressed',String(includeAudio));
+    hint.textContent=audio.disabled?'音声原本がないため文章のみ保存します。':
+      includeAudio?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
+  }
+  // 初期選択だけでは送信しない。送信には本人の承認ボタン操作が必要。
   let confirmed=false;
   function setConfirmed(value){
     confirmed=value;
@@ -245,13 +248,13 @@ function reviewForPc(entry){
     checked.textContent=value?'確認済み（タップで解除）':'送信内容を確認しました';
     approve.disabled=!value;
   }
-  setConfirmed(false);
+  renderAudioChoice();
+  setConfirmed(true);
   status.textContent='';
   checked.onclick=()=>setConfirmed(!confirmed);
   audio.onclick=()=>{
     includeAudio=!includeAudio;
-    audio.setAttribute('aria-pressed',String(includeAudio));
-    hint.textContent=includeAudio?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
+    renderAudioChoice();
     setConfirmed(false);
   };
   modal.oncancel=event=>{if(checked.disabled)event.preventDefault()};
