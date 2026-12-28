@@ -96,7 +96,7 @@ dialog::backdrop{background:#10182b88}
 <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
 <div id="audioBackupMenu">
   <div class="section-label">音声原本の管理</div>
-  <p class="small">自宅PCに接続して、録音を選んで転送できます。JSON書き出しには音声が含まれません。</p>
+  <p class="small">自宅PCに接続して、録音を選んで転送できます。全記録のバックアップでも音声原本を保存できます。</p>
   <div class="row"><button class="secondary" id="openBackup">音声をPCにバックアップ</button>
   <button class="secondary" id="openRestore">PCから音声を復元</button></div>
 </div>
@@ -106,7 +106,7 @@ dialog::backdrop{background:#10182b88}
 <div id="backupSummary" style="white-space:pre-line;font-size:14px;line-height:1.8"></div>
 <p class="small">未承認の文章・メモ・音声原本も含め、追加・変更分を自宅PCに送ります。AI知識には登録しません。端末やPCの記録は削除しません。</p>
 <button class="primary" style="width:100%" id="fullBackup">自宅PCに全記録をバックアップ</button>
-<p id="backupMessage" role="status" style="font-size:14px"></p>
+<p id="backupMessage" role="status" style="font-size:14px;white-space:pre-line;overflow-wrap:anywhere"></p>
 <button class="secondary" id="refreshBackup">保存状況を再確認</button>
 <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
 <div class="section-label">端末のデータ管理</div>
@@ -436,22 +436,52 @@ $('saveAiSettings').onclick=()=>{
   toast('自宅PCの接続設定を保存しました');
 };
 $('clearAiSettings').onclick=()=>{localStorage.removeItem('mma_ai_settings');$('appToken').value='';toast('接続設定を消去しました')};
-// 音声は録音後に差し替えない。識別子だけを最新の記録に追記し、編集内容を巻き戻さない。
-function rememberBackupIds(entry,audioId){
-  return new Promise((resolve,reject)=>{
-    const tx=db.transaction('entries','readwrite');
-    const entries=tx.objectStore('entries');
-    const read=entries.get(entry.id);
-    read.onsuccess=()=>{
-      const current=read.result;
-      if(!current||current.created!==entry.created||current.type!==entry.type){tx.abort();return}
-      current.backupId??=crypto.randomUUID();
-      if(audioId)current.audioId=audioId;
-      entries.put(current);
-    };
-    tx.oncomplete=()=>resolve(read.result);
-    tx.onabort=()=>reject(new Error('記録が変更されたか端末に保存できません。'));
+// 音声を含む記録そのものは書き直さず、照合用IDだけを別DBに保存する。
+function backupKey(e){return [e.id,e.created,e.type]}
+async function withBackupIds(entries,save=false){
+  const ids=await new Promise((resolve,reject)=>{
+    const r=indexedDB.open('MyMemoryAI_BackupIds',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('keys');
+    r.onsuccess=()=>resolve(r.result);
+    r.onerror=()=>reject(r.error);
   });
+  try{
+    return await new Promise((resolve,reject)=>{
+      const tx=ids.transaction('keys',save?'readwrite':'readonly');
+      const store=tx.objectStore('keys');
+      for(const entry of entries){
+        const key=backupKey(entry),read=store.get(key);
+        read.onsuccess=()=>{
+          const previous=read.result;
+          entry.backupId=entry.backupId||previous?.backupId;
+          entry.audioId=entry.audioId||previous?.audioId;
+          if(save){
+            entry.backupId??=crypto.randomUUID();
+            store.put({backupId:entry.backupId,audioId:entry.audioId},key);
+          }
+        };
+      }
+      tx.oncomplete=()=>resolve(entries);
+      tx.onabort=()=>reject(tx.error||Error('端末の照合情報を保存できません。'));
+    });
+  }finally{ids.close()}
+}
+async function rememberBackupIds(entry,audioId){
+  const current=await new Promise((resolve,reject)=>{
+    const read=db.transaction('entries').objectStore('entries').get(entry.id);
+    read.onsuccess=()=>resolve(read.result);
+    read.onerror=()=>reject(read.error);
+  });
+  if(!current||current.created!==entry.created||current.type!==entry.type)throw Error('端末の記録が変更されました。');
+  if(audioId)current.audioId=audioId;
+  await withBackupIds([current],true);
+  return current;
+}
+function backupError(err){
+  if(err.name==='QuotaExceededError')return '端末の空き容量を確認してください。';
+  if(['NotFoundError','NotReadableError'].includes(err.name))return '端末のデータを読み出せません。元の記録を残し、アプリを開き直して再試行してください。';
+  if(err.name==='AbortError'||err instanceof TypeError)return '処理が中断されました。自宅PCとの接続を確認してください。';
+  return /[ぁ-んァ-ン一-龥]/.test(err.message)?err.message:'処理できませんでした（'+err.name+'）。';
 }
 async function entryPayload(e){
   const data=JSON.stringify({id:e.backupId,type:e.type,created:e.created,title:e.title||'',category:e.category||'',
@@ -465,7 +495,7 @@ async function scanBackups(){
   const last=localStorage.getItem('fullBackupAt');
   $('backupDate').textContent='最終完了（この端末）　'+(last?dateText(Number(last)):'未実施');
   const inventory=await backupRequest({action:'inventory'});
-  const sounds=new Set(inventory.audio),entries=await getAll();
+  const sounds=new Set(inventory.audio),entries=await withBackupIds(await getAll());
   let fresh=0,changed=0;
   const todo=[];
   for(const e of entries){
@@ -484,36 +514,56 @@ async function runBackup(send){
   fullButton.disabled=$('deleteAllBtn').disabled=$('refreshBackup').disabled=true;
   summary.textContent='自宅PCと照合中…';
   backupMessage.textContent='';
-  let done=0;
+  let done=0,stage='PCと端末の照合';
+  const failures=[];
   try{
     const {todo,sounds,inventory}=await scanBackups();
     if(!send)return;
-    for(let e of todo){
-      const progress=msg=>backupMessage.textContent=(done+1)+' / '+todo.length+' 件　'+msg;
-      progress('照合中…');
-      let meta;
-      if(e.type==='audio'&&!e.audioId)meta=await originalMeta(e);
-      if(!e.backupId||meta)e=await rememberBackupIds(e,meta?.id);
-      if(e.type==='audio'&&!sounds.has(e.audioId)){
-        await backupOriginal(e,progress,meta);
-        sounds.add(e.audioId);
+    for(let [index,e] of todo.entries()){
+      const name=(e.title||'無題')+'（'+(Number.isFinite(e.created)?dateText(e.created):'日時不明')+'）';
+      const progress=msg=>{
+        stage=msg;
+        backupMessage.textContent=(index+1)+' / '+todo.length+' 件　'+name+'\n'+msg+'　完了 '+done+'件・失敗 '+failures.length+'件';
+      };
+      try{
+        let meta;
+        if(e.type==='audio'&&!e.audioId){
+          progress('音声の読み出し・照合');
+          meta=await originalMeta(e);
+        }
+        progress('端末の照合情報の保存');
+        if(!e.backupId||meta)e=await rememberBackupIds(e,meta?.id);
+        if(e.type==='audio'&&!sounds.has(e.audioId)){
+          progress('音声の読み出し');
+          await backupOriginal(e,progress,meta);
+          sounds.add(e.audioId);
+        }
+        progress('記録情報の照合');
+        const payload=await entryPayload(e);
+        if(inventory.records[e.backupId]!==payload.digest){
+          progress('PCへの記録情報の保存');
+          const result=await backupRequest({action:'save',approved:true,...payload});
+          if(!result.saved||result.digest!==payload.digest)throw Error('記録の照合に失敗しました。');
+        }
+        done++;
+      }catch(err){
+        failures.push(name+'／'+stage+'：'+backupError(err));
       }
-      const payload=await entryPayload(e);
-      if(inventory.records[e.backupId]!==payload.digest){
-        const result=await backupRequest({action:'save',approved:true,...payload});
-        if(!result.saved||result.digest!==payload.digest)throw Error('記録の照合に失敗しました。');
-      }
-      done++;
     }
+    stage='保存結果の再照合';
     const remaining=await scanBackups();
-    if(remaining.todo.length){backupMessage.textContent='未保存の記録があります。再実行してください。';return}
+    if(failures.length||remaining.todo.length){
+      backupMessage.textContent='完了 '+done+'件・失敗 '+failures.length+'件。未保存分は再実行できます。\n'+failures.join('\n');
+      return;
+    }
+    stage='最終完了日時の記録';
     const now=Date.now();
     localStorage.setItem('fullBackupAt',String(now));
     $('backupDate').textContent='最終完了（この端末）　'+dateText(now);
     backupMessage.textContent=done?done+'件のバックアップが完了しました。':'変更はありません。';
   }catch(err){
     summary.textContent='未バックアップ件数は未確認です。';
-    backupMessage.textContent=(send?'完了 '+done+'件。':'')+(err instanceof TypeError||err.name==='AbortError'?'自宅PCへの接続を確認してください。':err.message)+' 再試行できます。';
+    backupMessage.textContent=(send?'完了 '+done+'件。':'')+stage+'：'+backupError(err)+'\n'+failures.join('\n');
   }finally{
     backingUp=false;
     fullButton.disabled=$('deleteAllBtn').disabled=$('refreshBackup').disabled=false;
@@ -526,7 +576,7 @@ function backupRequest(data){
 }
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
-const APP_VERSION=13;
+const APP_VERSION=14;
 $('appVersion').textContent='v'+APP_VERSION;
 const workers=navigator.serviceWorker;
 const updateStatus=$('updateStatus'),applyUpdate=$('applyUpdate');
@@ -620,13 +670,47 @@ async function pcRequest(data,endpoint){
   }finally{clearTimeout(timer)}
 }
 
+// IndexedDB由来のBlobを直接切り出さず、メモリ上のバイト列で照合・送信する。
+async function* audioParts(blob){
+  if(!blob?.size)throw Error('端末に音声原本がありません。');
+  if(blob.size<=audioBlock){
+    try{yield await blob.arrayBuffer()}
+    catch{
+      yield await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);
+        reader.onerror=()=>reject(reader.error);
+        reader.readAsArrayBuffer(blob);
+      });
+    }
+    return;
+  }
+  const reader=blob.stream().getReader();
+  let part=new Uint8Array(audioBlock),used=0,total=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      total+=value.length;
+      for(let pos=0;pos<value.length;){
+        const n=Math.min(audioBlock-used,value.length-pos);
+        part.set(value.subarray(pos,pos+n),used);
+        pos+=n;used+=n;
+        if(used===audioBlock){
+          yield part.buffer;
+          part=new Uint8Array(audioBlock);used=0;
+        }
+      }
+    }
+    if(total!==blob.size)throw Error('音声を最後まで読み取れませんでした。');
+    if(used)yield part.buffer.slice(0,used);
+  }finally{reader.releaseLock()}
+}
 async function originalMeta(entry){
   const blob=entry.blob;
   if(!blob?.size)throw new Error('音声原本がありません。');
   const hashes=[];
-  for(let start=0;start<blob.size;start+=audioBlock){
-    hashes.push(await audioHash(await blob.slice(start,start+audioBlock).arrayBuffer()));
-  }
+  for await(const part of audioParts(blob))hashes.push(await audioHash(part));
   const id=await audioKey(entry.created,hashes);
   const meta={id,created:entry.created,title:entry.title||'音声メモ',category:entry.category||'日常',
     mime:blob.type||'audio/webm',size:blob.size,hashes};
@@ -636,19 +720,23 @@ async function backupOriginal(entry,progress,prepared){
   const meta=prepared||await originalMeta(entry);
   const {id,hashes}=meta,blob=entry.blob;
   if(entry.audioId&&entry.audioId!==id)throw Error('音声の識別情報が一致しません。');
-  for(let i=0;i<hashes.length;i++){
-    progress('送信 '+(i+1)+' / '+hashes.length);
+  let i=0;
+  for await(const part of audioParts(blob)){
+    if(await audioHash(part)!==hashes[i])throw Error('音声の読み出し結果が一致しません。');
+    progress('音声送信 '+(i+1)+' / '+hashes.length);
     const form=new FormData();
     form.append('approved','true');
     form.append('meta',JSON.stringify(meta));
     form.append('index',String(i));
-    form.append('file',blob.slice(i*audioBlock,(i+1)*audioBlock),'chunk.bin');
+    form.append('file',new Blob([part],{type:'application/octet-stream'}),'chunk.bin');
     const result=await audioRequest(form);
     if(result.saved===true&&result.id===id){
-      if(!entry.audioId)await rememberBackupIds(entry,id);
+      if(!entry.audioId)await rememberBackupIds(entry,id).catch(()=>{});
       return result.duplicate?'保存済み':'バックアップ完了';
     }
     if(result.part!==i)break;
+    i++;
+    progress("音声の読み出し");
   }
   throw new Error('PCへの保存を確認できませんでした。');
 }
