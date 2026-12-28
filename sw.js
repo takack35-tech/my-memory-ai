@@ -1,4 +1,4 @@
-const VERSION=11;
+const VERSION=12;
 const CACHE_NAME='my-memory-ai-v'+VERSION;
 self.addEventListener('message',event=>{
   if(event.data==='app-version')event.ports[0]?.postMessage(VERSION);

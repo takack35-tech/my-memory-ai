@@ -40,13 +40,14 @@ textarea{min-height:110px;resize:vertical}.primary,.secondary,.danger{border:0;b
 @media(min-width:600px){body{padding:24px 0}.app{border-radius:28px;box-shadow:0 12px 50px #1e283c14;overflow:hidden}}
 dialog{width:min(94vw,480px);max-height:88dvh;border:0;border-radius:18px;padding:20px;color:var(--ink);overflow-wrap:anywhere}
 dialog::backdrop{background:#10182b88}
-#pcReview [aria-pressed]{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:12px;border:2px solid var(--line);border-radius:12px;background:white;color:var(--ink);font:inherit;text-align:left;touch-action:manipulation}
-#pcReview [aria-pressed]::before{content:"";flex:none;width:22px;height:22px;border:2px solid currentColor;border-radius:6px;text-align:center;line-height:22px}
-#pcReview [aria-pressed=true]{background:#eef1ff;color:#2942b5;border-color:currentColor}
-#pcReview [aria-pressed=true]::before{content:"✓"}
+#pcAudio[aria-pressed]{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:12px;border:2px solid var(--line);border-radius:12px;background:white;color:var(--ink);font:inherit;text-align:left;touch-action:manipulation}
+#pcAudio[aria-pressed]::before{content:"";flex:none;width:22px;height:22px;border:2px solid currentColor;border-radius:6px;text-align:center;line-height:22px}
+#pcAudio[aria-pressed=true]{background:#eef1ff;color:#2942b5;border-color:currentColor}
+#pcAudio[aria-pressed=true]::before{content:"✓"}
 #pcAudioHint{margin:8px 0 16px;font-size:14px}
-#pcReview button:disabled{opacity:.45}
-#reviewPc{width:100%;margin-top:14px}
+#detailPanel button:disabled{opacity:.45}
+#pcAudio{margin-top:12px}
+#approvePc{width:100%;margin-top:14px}
 #pcStatus{color:#963823}
 #editor input,#editor textarea{font-size:16px}
 #editBody{min-height:28dvh;line-height:1.6}
@@ -114,20 +115,6 @@ dialog::backdrop{background:#10182b88}
   <p>原文は残ります。編集内容はこの端末だけに保存します。</p>
   <p id="editError" role="alert"></p>
   <div class="row"><button class="primary" id="saveEdit">端末に保存</button><button class="secondary" id="cancelEdit">キャンセル</button></div>
-</dialog>
-<dialog id="pcReview" aria-labelledby="pcHeading">
-  <h2 id="pcHeading" tabindex="-1" autofocus>自宅PCへの保存確認</h2>
-  <p>以下の内容と記録IDを自宅PCに送り、文章をMarkdownで保存します。</p>
-  <strong id="pcTitle"></strong>
-  <p id="pcMeta"></p>
-  <div class="section-label" id="pcSource"></div>
-  <div id="pcBody" class="transcript-box"></div>
-  <button type="button" id="pcAudio" aria-pressed="false" aria-describedby="pcAudioHint">音声原本もバックアップする</button>
-  <p id="pcAudioHint" role="status"></p>
-  <button type="button" id="checkedPc" aria-pressed="false" aria-label="送信内容を確認しました">送信内容を確認しました</button>
-  <p id="pcStatus" role="status"></p>
-  <div class="row"><button class="primary" id="approvePc" disabled>承認してPCに保存</button>
-  <button class="secondary" id="cancelPc">キャンセル</button></div>
 </dialog>
 <dialog id="audioTransfer" aria-labelledby="audioHeading">
   <h2 id="audioHeading"></h2><p id="audioHelp"></p>
@@ -240,49 +227,35 @@ function approvedFields(entry){
     created:entry.created,body:entry.editedTranscript||entry.retranscript||entry.transcript
   };
 }
-function reviewForPc(entry){
-  const modal=$('pcReview');
-  const approve=$('approvePc');
-  const snapshot=approvedFields(entry);
-  const status=$('pcStatus');
-  $('pcTitle').textContent=snapshot.title;
-  $('pcMeta').textContent=dateText(snapshot.created)+' · '+snapshot.category;
-  $('pcBody').textContent=snapshot.body;
-  $('pcSource').textContent=entry.editedTranscript?'編集済みの文章':entry.retranscript?'最新の再文字起こし結果':'文字起こし原文';
-  const checked=$('checkedPc');
-  const audio=$('pcAudio');
-  const hint=$('pcAudioHint');
-  audio.disabled=!entry.blob?.size;
-  let includeAudio=!audio.disabled;
+const savingEntries=new Set();
+function bindAudioChoice(entry){
+  const audio=$('pcAudio'),hint=$('pcAudioHint');
   function renderAudioChoice(){
-    audio.setAttribute('aria-pressed',String(includeAudio));
-    hint.textContent=audio.disabled?'音声原本がないため文章のみ保存します。':
-      includeAudio?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
+    const enabled=audio.getAttribute('aria-pressed')==='true';
+    hint.textContent=!entry.blob?.size?'音声原本がないため文章のみ保存します。':
+      enabled?'文章の保存後に音声原本も自宅PCに送ります。':'文章のみ保存します。音声は送りません。';
   }
-  // 初期選択だけでは送信しない。送信には本人の承認ボタン操作が必要。
-  let confirmed=false;
-  function setConfirmed(value){
-    confirmed=value;
-    checked.setAttribute('aria-pressed',String(value));
-    checked.textContent=value?'確認済み（タップで解除）':'送信内容を確認しました';
-    approve.disabled=!value;
-  }
-  renderAudioChoice();
-  setConfirmed(true);
-  status.textContent='';
-  checked.onclick=()=>setConfirmed(!confirmed);
   audio.onclick=()=>{
-    includeAudio=!includeAudio;
+    audio.setAttribute('aria-pressed',String(audio.getAttribute('aria-pressed')!=='true'));
     renderAudioChoice();
-    setConfirmed(false);
   };
-  modal.oncancel=event=>{if(checked.disabled)event.preventDefault()};
-  $('cancelPc').onclick=()=>modal.close();
+  renderAudioChoice();
+}
+function bindPcSave(entry){
+  const approve=$('approvePc'),audio=$('pcAudio');
+  const snapshot=approvedFields(entry);
+  const status=$('pcStatus'),receipt=$('pcReceipt');
+  // 詳細画面の承認ボタンだけを送信の起点にする。
   approve.onclick=async()=>{
-    if(!confirmed||checked.disabled)return;
+    if(savingEntries.has(entry.id))return;
+    if(transcribing){status.textContent='文字起こしが終わってから保存してください。';return}
+    const includeAudio=audio.getAttribute('aria-pressed')==='true';
     const token=getHomeToken();
     if(!token){status.textContent='設定で自宅PCのトークンを保存してください。';return}
-    audio.disabled=checked.disabled=approve.disabled=$('cancelPc').disabled=true;
+    savingEntries.add(entry.id);
+    const controls=[approve,audio,$('editTranscript'),$('transcribeBtn'),$('deleteEntry')];
+    controls.forEach(button=>button.disabled=true);
+    receipt.textContent='';
     status.textContent='保存を確認しています…';
     try{
       // 承認した内容と最新の記録を照合し、初回送信前に再試行用IDを確定する。
@@ -293,7 +266,6 @@ function reviewForPc(entry){
         current.knowledgeId??=crypto.randomUUID();
       });
       const name=await sendApproved(saved.knowledgeId,snapshot,token);
-      const receipt=$('pcReceipt');
       receipt.textContent='文章保存済み · '+name;
       if(includeAudio){
         try{
@@ -301,21 +273,20 @@ function reviewForPc(entry){
           receipt.textContent+=' ／ 音声：'+result;
         }catch(error){
           receipt.textContent+=' ／ 音声：保存未確認';
-          status.textContent='文章は保存済みです。音声の保存を確認できません。'+error.message+' 閉じて「この音声をPCにバックアップ」から再試行できます。';
+          status.textContent='文章は保存済みです。音声の保存を確認できません。'+error.message+' 設定の「音声をPCにバックアップ」から音声だけ再試行できます。';
           return;
         }
       }
-      modal.close();
+      status.textContent='';
       toast(includeAudio?'文章と音声の保存を確認しました':'文章を自宅PCに保存しました');
     }catch(error){
       status.textContent=error.message+(includeAudio?' 音声は未送信です。':'')+' 端末の記録は残っています。内容を確認して再試行できます。';
     }finally{
-      setConfirmed(false);
+      savingEntries.delete(entry.id);
+      controls.forEach(button=>button.disabled=false);
       audio.disabled=!entry.blob?.size;
-      checked.disabled=$('cancelPc').disabled=false;
     }
   };
-  modal.showModal();
 }
 async function sendApproved(id,fields,token){
   const controller=new AbortController();
@@ -347,12 +318,13 @@ function showTranscript(entry){
     <div class="section-label" style="margin-top:18px">${label}</div>
     <div class="transcript-box" id="transcriptText"></div>
     <div class="row"><button class="primary" id="editTranscript">文章を編集</button>
-    <button class="secondary" id="copyTranscript">コピー</button></div>
+    <button class="secondary" id="copyTranscript">クリップボードに文章をコピー</button></div>
     <details id="originalPanel"><summary>文字起こし原文</summary><div class="transcript-box" id="originalText"></div></details>
     <details id="retryPanel"><summary>最新の再文字起こし結果</summary><div class="transcript-box" id="retryText"></div></details>
-    <button class="secondary" id="reviewPc">PCに保存する内容を確認</button>
+    <button class="primary" id="approvePc">承認してPCに保存</button>
+    <div id="pcStatus" class="small" role="status"></div>
     <div id="pcReceipt" class="small" style="overflow-wrap:anywhere" role="status"></div>`;
-  $('reviewPc').onclick=()=>reviewForPc(entry);
+  bindPcSave(entry);
   $('transcriptText').textContent=text;
   $('originalPanel').hidden=!edited&&!entry.retranscript;
   $('originalText').textContent=entry.transcript;
@@ -424,11 +396,13 @@ async function detail(id){
    activeObjectUrl=URL.createObjectURL(e.blob);
    $('detailPanel').querySelector('audio').src=activeObjectUrl;
    $('transcribeBtn').onclick=()=>transcribeEntry(e.id);
-   const backup=document.createElement('button');
-   backup.className='secondary';
-   backup.textContent='この音声をPCにバックアップ';
-   backup.onclick=()=>openAudio(false,e);
-   $('transcribeBtn').after(backup);
+   $('transcribeBtn').insertAdjacentHTML('afterend',`
+     <button type="button" id="pcAudio" aria-pressed="false" aria-describedby="pcAudioHint">音声原本もバックアップする</button>
+     <p id="pcAudioHint" class="small" role="status"></p>`);
+   const choice=$('pcAudio');
+   choice.disabled=!e.blob?.size;
+   choice.setAttribute('aria-pressed',String(!choice.disabled));
+   bindAudioChoice(e);
  }
  showTranscript(e);
  $('deleteEntry').onclick=async()=>{if(confirm('この記録を削除しますか？')){await remove(e.id);showPanel('listPanel');$('pageTitle').textContent='すべての記録';await render();toast('削除しました')}};
@@ -454,7 +428,7 @@ $('clearAiSettings').onclick=()=>{localStorage.removeItem('mma_ai_settings');$('
 $('exportBtn').onclick=async()=>{const es=await getAll();const out=[];for(const e of es){out.push({id:e.id,type:e.type,title:e.title,category:e.category,created:e.created,body:e.body||'',transcript:e.transcript||'',transcribedAt:e.transcribedAt??null,retranscript:e.retranscript??null,retranscribedAt:e.retranscribedAt??null,editedTranscript:e.editedTranscript??null,editedAt:e.editedAt??null,audioNote:e.type==='audio'?'音声ファイル本体はこのJSONには含まれません':''})}const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='MyMemoryAI_export.json';a.click();URL.revokeObjectURL(a.href);toast('一覧データを書き出しました。音声本体は含まれません。')};
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
-const APP_VERSION=11;
+const APP_VERSION=12;
 $('appVersion').textContent='v'+APP_VERSION;
 const workers=navigator.serviceWorker;
 const updateStatus=$('updateStatus'),applyUpdate=$('applyUpdate');
@@ -504,7 +478,7 @@ async function checkVersion(){
 $('checkUpdate').onclick=checkVersion;
 applyUpdate.onclick=()=>{
   if(!readyVersion)return;
-  if(pendingWrites||transcribing||stream?.active||document.querySelector('dialog[open]')){
+  if(savingEntries.size||pendingWrites||transcribing||stream?.active||document.querySelector('dialog[open]')){
     toast('録音や処理が終わってから更新してください');return;
   }
   if($('noteTitle').value||$('noteBody').value||$('appToken').value!==getHomeToken()){
@@ -616,7 +590,7 @@ $('audioTransfer').oncancel=event=>{
 $('closeAudio').onclick=()=>$('audioTransfer').close();
 $('openBackup').onclick=()=>openAudio(false);
 $('openRestore').onclick=()=>openAudio(true);
-async function openAudio(restore,one=null){
+async function openAudio(restore){
   const list=$('audioChoices'),status=$('audioStatus'),start=$('startAudio');
   list.replaceChildren();
   $('audioHeading').textContent=restore?'PCから音声を復元':'音声原本をPCにバックアップ';
@@ -628,11 +602,10 @@ async function openAudio(restore,one=null){
   audioBusy(true);
   try{
     const response=restore?await audioRequest({action:'list'}):null;
-    const items=restore?response.items:one?[one]:(await getAll()).filter(e=>e.type==='audio');
+    const items=restore?response.items:(await getAll()).filter(e=>e.type==='audio');
     const choices=items.map(entry=>{
       const row=document.createElement('label'),box=document.createElement('input');
       box.type='checkbox';
-      box.checked=!!one;
       const size=restore?entry.size:entry.blob?.size||0;
       row.append(box,document.createTextNode((entry.title||'音声メモ')+' · '+dateText(entry.created)+' · '+(size/1048576).toFixed(2)+' MB'));
       list.append(row);
