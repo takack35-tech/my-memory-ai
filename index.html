@@ -196,14 +196,23 @@ function getHomeToken(){
 }
 function loadAiSettings(){$('appToken').value=getHomeToken()}
 let transcribing=0;
+function transcriptionLabel(entry){
+ return entry.transcript?'高精度で再文字起こしする':'音声を文字起こしする';
+}
 async function transcribeEntry(id){
  const entry=(await getAll()).find(x=>x.id===Number(id));if(!entry||entry.type!=='audio'||!entry.blob){toast('音声データが見つかりません。');return}
  const token=getHomeToken();if(!token){toast('設定画面で自宅PCのアクセス用トークンを保存してください。');return}
- if(!confirm(`自宅のWindows PCで文字起こしします。\n送信先：${TRANSCRIBE_URL}\nこの音声を送信しますか？`))return;
- const btn=$('transcribeBtn');btn.disabled=true;btn.textContent='文字起こし中…';
+ if(transcribing){toast('文字起こし中です。完了までお待ちください。');return}
+ if($('detailPanel').dataset.entryId!==String(entry.id))return;
+ const retry=!!entry.transcript;
+ const action=retry?'高精度で再文字起こしします（large-v3-turbo）。原文と編集文は残ります。':'文字起こしします（small）。';
+ if(!confirm(`自宅のWindows PCで${action}\n送信先：${TRANSCRIBE_URL}\nこの音声を送信しますか？`))return;
+ let label=transcriptionLabel(entry);
+ const btn=$('transcribeBtn');btn.disabled=true;btn.textContent=retry?'高精度で再文字起こし中…':'文字起こし中…';
  transcribing++;
  try{
    const form=new FormData();const mime=entry.blob.type||'audio/webm';let ext='webm';if(mime.includes('mp4')||mime.includes('m4a'))ext='m4a';else if(mime.includes('wav'))ext='wav';else if(mime.includes('ogg'))ext='ogg';else if(mime.includes('mpeg')||mime.includes('mp3'))ext='mp3';
+   form.append('mode',retry?'retry':'normal');
    form.append('file',entry.blob,`recording.${ext}`);
    const response=await fetch(TRANSCRIBE_URL,{
      method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
@@ -211,9 +220,11 @@ async function transcribeEntry(id){
    });
    const result=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(result.error||`サーバーエラー (${response.status})`);
+   if(result.model!==(retry?'large-v3-turbo':'small'))throw new Error('PCの文字起こしモデルを確認してください。');
    if(!result.text)throw new Error('文字起こし結果が空でした。');
    const saved=await changeAudio(entry.id,current=>{
-     if(current.transcript){
+     if(!!current.transcript!==retry)throw new Error('記録が更新されました。');
+     if(retry){
        current.retranscript=result.text;
        current.retranscribedAt=Date.now();
      }else{
@@ -222,7 +233,11 @@ async function transcribeEntry(id){
      }
    });
    // 再生中のプレーヤーを維持し、別の記録に移動した場合は画面を切り替えない。
-   if($('detailPanel').dataset.entryId===String(entry.id))showTranscript(saved);
+   if($('detailPanel').dataset.entryId===String(entry.id)){
+     label=transcriptionLabel(saved);
+     $('transcribeBtn').textContent=label;
+     showTranscript(saved);
+   }
    render();
    toast('文字起こしが完了しました。');
  }catch(err){
@@ -230,7 +245,7 @@ async function transcribeEntry(id){
  }finally{
    transcribing--;
    btn.disabled=false;
-   btn.textContent='音声を文字起こしする';
+   btn.textContent=label;
  }
 }
 function approvedFields(entry){
@@ -333,7 +348,7 @@ function showTranscript(entry){
   if(panel.hidden)return;
   const edited=!!entry.editedTranscript;
   const text=entry.editedTranscript||entry.retranscript||entry.transcript;
-  const label=edited?'編集済み · '+dateText(entry.editedAt):entry.retranscript?'再文字起こし結果':'文字起こし原文';
+  const label=edited?(entry.editedAt?'編集済み · '+dateText(entry.editedAt):'編集済み'):entry.retranscript?'再文字起こし結果':'文字起こし原文';
   panel.innerHTML=`
     <div class="section-label" style="margin-top:18px">${label}</div>
     <div class="transcript-box" id="transcriptText"></div>
@@ -415,6 +430,7 @@ async function detail(id){
  if(e.type==='audio'){
    activeObjectUrl=URL.createObjectURL(e.blob);
    $('detailPanel').querySelector('audio').src=activeObjectUrl;
+   $('transcribeBtn').textContent=transcriptionLabel(e);
    $('transcribeBtn').onclick=()=>transcribeEntry(e.id);
    $('transcribeBtn').insertAdjacentHTML('afterend',`
      <button type="button" id="pcAudio" aria-pressed="false" aria-describedby="pcAudioHint">音声原本もバックアップする</button>
@@ -600,7 +616,7 @@ function backupRequest(data){
 }
 $('deleteAllBtn').onclick=async()=>{if(confirm('すべての記録を完全に削除しますか？この操作は取り消せません。')){const tx=db.transaction('entries','readwrite');tx.objectStore('entries').clear();tx.oncomplete=()=>{render();toast('すべて削除しました')}}};
 openDB().then(render).catch(()=>toast('端末内データベースを開けませんでした'));
-const APP_VERSION=15;
+const APP_VERSION=16;
 $('appVersion').textContent='v'+APP_VERSION;
 const workers=navigator.serviceWorker;
 const updateStatus=$('updateStatus'),applyUpdate=$('applyUpdate');
